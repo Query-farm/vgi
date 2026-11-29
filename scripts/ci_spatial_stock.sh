@@ -23,7 +23,7 @@ TESTS=(
 export VGI_SPATIAL_EDGE_ROWS_FIXTURE=1
 
 run_spatial() {
-    uv run --no-project --with duckdb==2.0.0 python scripts/run_stock_duckdb_slt.py \
+    uv run --no-project --with duckdb==2.0.1 python scripts/run_stock_duckdb_slt.py \
         --no-skip --extension "$EXTENSION" "${TESTS[@]}"
 }
 

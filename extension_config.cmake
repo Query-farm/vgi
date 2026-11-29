@@ -12,7 +12,7 @@ duckdb_extension_load(vgi
 duckdb_extension_statically_link(vgi)
 
 # The v2.0 branch builds against either Haybarn's DuckDB 2.0 engine (the `duckdb`
-# submodule) or upstream DuckDB v2.0.0 (DUCKDB_SRCDIR pointing at an upstream
+# submodule) or upstream DuckDB v2.0.1 (DUCKDB_SRCDIR pointing at an upstream
 # checkout; see docs/upstream-duckdb-build.md). Only Haybarn ships
 # duckdb/haybarn.h, so its presence selects the flavor. Pin the matching HTTP
 # stack so the extension and httpfs share the same engine APIs.
@@ -28,10 +28,10 @@ if(EXISTS "${CMAKE_SOURCE_DIR}/src/include/duckdb/haybarn.h")
     set(HTTPFS_GIT_TAG fd8b426b87b6a7c74a3106fb9f8066798f342be5)
 else()
     set(VGI_ENGINE_FLAVOR duckdb)
-    # The httpfs revision upstream v2.0.0 pins in
+    # The httpfs revision upstream v2.0.1 pins in
     # .github/config/extensions/httpfs.cmake.
     set(HTTPFS_GIT_URL https://github.com/duckdb/duckdb-httpfs)
-    set(HTTPFS_GIT_TAG 77392a72077a85897db2519fae11e2c0da972b8a)
+    set(HTTPFS_GIT_TAG f71cfdb4bff85b9e15b1f3b842d9aa395aff0167)
 endif()
 message(STATUS "VGI: building against the ${VGI_ENGINE_FLAVOR} engine (httpfs ${HTTPFS_GIT_TAG})")
 # vgi_engine_compat.hpp checks its own duckdb/haybarn.h detection against this.

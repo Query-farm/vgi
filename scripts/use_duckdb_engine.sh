@@ -2,7 +2,7 @@
 # Select the DuckDB 2.0 engine the `duckdb` submodule builds VGI against.
 #
 #   scripts/use_duckdb_engine.sh haybarn   # the committed Haybarn pin (default)
-#   scripts/use_duckdb_engine.sh duckdb    # upstream DuckDB v2.0.0
+#   scripts/use_duckdb_engine.sh duckdb    # upstream DuckDB v2.0.1
 #   scripts/use_duckdb_engine.sh status    # report the current engine
 #
 # extension_config.cmake picks the matching httpfs fork, and
@@ -16,8 +16,8 @@
 set -euo pipefail
 
 UPSTREAM_DUCKDB_URL=https://github.com/duckdb/duckdb.git
-UPSTREAM_DUCKDB_REF=v2.0.0
-UPSTREAM_DUCKDB_COMMIT=d54cbbe3df17e8e5ce68312f483b4155836112aa
+UPSTREAM_DUCKDB_REF=v2.0.1
+UPSTREAM_DUCKDB_COMMIT=8d78114e90a53823803660bf821f6073ac87da8c
 
 cd "$(git rev-parse --show-toplevel)"
 

@@ -5,7 +5,7 @@ VGI's `v2.0` branch builds against two engines from the same source:
 | Engine | Source | httpfs | Shell |
 |--------|--------|--------|-------|
 | **Haybarn** (default) | the committed `duckdb` submodule pin | `Query-farm-haybarn/haybarn-httpfs` | `build/<mode>/haybarn` |
-| **Upstream DuckDB v2.0.0** | `duckdb/duckdb` at `d54cbbe3df17` | `duckdb/duckdb-httpfs` at `77392a72` (upstream's own v2.0.0 pin) | `build/<mode>/duckdb` |
+| **Upstream DuckDB v2.0.1** | `duckdb/duckdb` at `8d78114e90a5` | `duckdb/duckdb-httpfs` at `f71cfdb4` (upstream's own v2.0.1 pin) | `build/<mode>/duckdb` |
 
 ## Selecting the engine
 
@@ -13,9 +13,9 @@ Like any DuckDB extension, VGI builds against whatever the `duckdb` submodule ha
 checked out:
 
 ```bash
-scripts/use_duckdb_engine.sh duckdb      # upstream v2.0.0 (prints the OVERRIDE_GIT_DESCRIBE to use)
+scripts/use_duckdb_engine.sh duckdb      # upstream v2.0.1 (prints the OVERRIDE_GIT_DESCRIBE to use)
 rm -rf build
-CC=clang CXX=clang++ USE_MERGED_VCPKG_MANIFEST=1 GEN=ninja OVERRIDE_GIT_DESCRIBE=v2.0.0 make release
+CC=clang CXX=clang++ USE_MERGED_VCPKG_MANIFEST=1 GEN=ninja OVERRIDE_GIT_DESCRIBE=v2.0.1 make release
 
 scripts/use_duckdb_engine.sh haybarn     # back to the committed pin
 scripts/use_duckdb_engine.sh status

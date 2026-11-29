@@ -1,5 +1,5 @@
 #
-# Builds VGI against released upstream DuckDB v2.0.0 and publishes the signed
+# Builds VGI against released upstream DuckDB v2.0.1 and publishes the signed
 # binaries to the Query.Farm extension repository (https://duckdb-extensions.query.farm,
 # Cloudflare R2). See docs/upstream-duckdb-build.md and
 # Query-farm/extension-ci-tools docs/query_farm_deploy.md.
@@ -34,10 +34,10 @@ concurrency:
 
 jobs:
   duckdb-upstream-build:
-    name: Build extension binaries (upstream DuckDB v2.0.0)
+    name: Build extension binaries (upstream DuckDB v2.0.1)
     uses: Query-farm/extension-ci-tools/.github/workflows/build.yml@query-farm
     with:
-      duckdb_version: v2.0.0
+      duckdb_version: v2.0.1
       ci_tools_version: query-farm
       groups: |
         main:
@@ -53,7 +53,7 @@ jobs:
 
   # The integration suite's engine cannot load the spatial extension, so its
   # `require spatial` files skip there. Run them here on the binary this
-  # workflow is about to publish: stock DuckDB v2.0.0 with the real spatial
+  # workflow is about to publish: stock DuckDB v2.0.1 with the real spatial
   # extension, over the subprocess and HTTP transports. Deployment waits for it.
   # (Not the distribution pipeline's Haybarn-engine binary: loaded into stock
   # DuckDB it fetches Haybarn's httpfs, which segfaults.)
@@ -96,7 +96,7 @@ jobs:
     uses: Query-farm/extension-ci-tools/.github/workflows/_query_farm_deploy.yml@query-farm
     with:
       extension_name: vgi
-      duckdb_version: v2.0.0
+      duckdb_version: v2.0.1
       dry_run: ${{ inputs.dry_run == true }}
     secrets:
       signing_key: ${{ secrets.QUERY_FARM_EXTENSION_SIGNING_KEY }}
