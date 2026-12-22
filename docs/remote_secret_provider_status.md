@@ -22,7 +22,12 @@ SELECT count(*) FROM 's3://bucket/data.parquet';   -- creds fetched on demand, c
 ```
 
 - **One identity** — secret RPCs reuse the catalog's `CatalogAuth` (OAuth/bearer). Authenticate once.
-- **Lazy + cached** — fetched on first use; TTL = `min(server ttl, credential expiry)`.
+- **Lazy + cached** — fetched on first use; TTL = `min(server ttl, credential expiry)`,
+  and a server ttl counts for at most 24 hours (or `vgi_secret_default_ttl_seconds` if that is longer).
+- **A returned scope is a promise** — a cached secret answers every path under its scope without asking the
+  service again. If a narrower path needs a different credential, the service must return a scope that
+  excludes it: a secret scoped `s3://bucket/` is used for `s3://bucket/private/` too, whichever is asked for
+  first.
 - **Any value type** — string/int64/bool/struct/list/nested round-trip via the Arrow→DuckDB bridge; `redact_keys` honored.
 - **HTTPS enforced** — advertised secret URL must be `https://` (only `http://localhost` for tests).
 - **Opt out** — `secrets false` in ATTACH options.

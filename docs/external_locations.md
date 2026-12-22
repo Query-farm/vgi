@@ -25,6 +25,9 @@ them in `ResolveExternalLocation` (`src/vgi_http_client.cpp`):
   itself). The same rule covers vended upload and download URLs.
   `httpi://` is refused. Refusals are `UNSUPPORTED` and happen before any
   request.
+- **Redirects.** Followed one hop at a time, at most 10, and each target must pass the
+  same scheme rule as the first URL, so `https://` never becomes `http://`. An upload
+  follows only 307 and 308, which keep its method and body.
 - **Timeouts and retries.** Every storage transfer (result and catalog
   fetches, argument and request uploads) has a connect timeout and a stall
   timeout, both `vgi_storage_stall_timeout_seconds` (default 30, the value

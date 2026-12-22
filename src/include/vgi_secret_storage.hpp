@@ -28,6 +28,15 @@ namespace vgi {
 
 class CatalogAuth;
 
+//! The longest a fetched credential is reused, whatever lifetime the service
+//! claims: a revoked or re-scoped credential must not live as long as the process.
+inline constexpr int64_t kMaxSecretTtlSeconds = 24 * 60 * 60;
+
+//! Seconds to cache a fetched secret: the service's ttl (default_ttl when it gives
+//! none), at most kMaxSecretTtlSeconds or default_ttl if larger, and never past the credential's own expiry
+//! (expires_at_unix, 0 = none). <= 0 from the inputs means 0: do not cache.
+int64_t SecretCacheTtlSeconds(int64_t server_ttl, int64_t default_ttl, int64_t expires_at_unix, int64_t now_unix);
+
 //! Lazy, remote-backed SecretStorage for Orchard. While active it takes part in
 //! every SecretManager (path, type) lookup; on a cache miss it calls the secret
 //! service's VgiSecretProtocol `secret_lookup` over HTTP with the catalog's

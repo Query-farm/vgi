@@ -151,6 +151,18 @@ bool ExternalLocationUrlAllowed(const std::string &url, bool allow_plain_http = 
 bool ExternalLocationUrlAllowed(ClientContext &context, const std::string &url);
 bool StorageAllowsPlainHttp(ClientContext &context);
 
+// Redirects are followed by hand so that every hop is held to the rule the first
+// URL met; an HTTP client that follows them itself would go from https to http.
+inline constexpr int kMaxHttpRedirects = 10;
+// The absolute URL a `Location` header names, resolved against the URL it came from.
+std::string ResolveRedirectUrl(const std::string &from, const std::string &location);
+// If `response` is a redirect to follow, the URL to request next, else "".
+// `keeps_method`: only 307/308 count (a 301-303 would turn a PUT into a GET).
+// Throws when the target is neither https nor a plain-http URL the session allows
+// (ExternalLocationUrlAllowed), or past kMaxHttpRedirects.
+std::string NextRedirect(ClientContext &context, const std::string &url, const HTTPResponse &response,
+                         bool keeps_method, int &redirects);
+
 // Storage transfers (HttpGetBytes, HttpPutBytes): connect and stall timeout
 // vgi_storage_stall_timeout_seconds, never a whole-request deadline; at most
 // 1 + kStorageTransferMaxRetries attempts (fewer under a lower http_retries),

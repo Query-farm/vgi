@@ -28,6 +28,15 @@
 namespace duckdb {
 namespace vgi {
 
+int64_t SecretCacheTtlSeconds(int64_t server_ttl, int64_t default_ttl, int64_t expires_at_unix, int64_t now_unix) {
+	// The user's own default may exceed the cap; the service may then go as far.
+	auto ttl = server_ttl > 0 ? std::min(server_ttl, std::max(kMaxSecretTtlSeconds, default_ttl)) : default_ttl;
+	if (expires_at_unix > 0) {
+		ttl = std::min(ttl, expires_at_unix - now_unix);
+	}
+	return std::max<int64_t>(ttl, 0);
+}
+
 VgiRemoteSecretStorage::VgiRemoteSecretStorage(DatabaseInstance &db, std::string storage_name, std::string endpoint,
                                                std::shared_ptr<CatalogAuth> auth, std::chrono::seconds default_ttl,
                                                int64_t tie_break_offset)
@@ -180,14 +189,8 @@ SecretMatch VgiRemoteSecretStorage::LookupSecret(const string &path, const strin
 		const int64_t now_unix = std::chrono::duration_cast<std::chrono::seconds>(
 		                             std::chrono::system_clock::now().time_since_epoch())
 		                             .count();
-		ttl = fr.ttl_seconds > 0 ? fr.ttl_seconds : static_cast<int64_t>(default_ttl_.count());
-		if (fr.expires_at_unix > 0) {
-			// Never serve a credential past its own expiry (short-lived STS tokens).
-			ttl = std::min<int64_t>(ttl, fr.expires_at_unix - now_unix);
-		}
-		if (ttl < 0) {
-			ttl = 0;
-		}
+		ttl = SecretCacheTtlSeconds(fr.ttl_seconds, static_cast<int64_t>(default_ttl_.count()), fr.expires_at_unix,
+		                            now_unix);
 		shared_secret = std::make_shared<const KeyValueSecret>(*fr.secret);
 	}
 

@@ -755,3 +755,140 @@ TEST_CASE("S3, R2 and MinIO checksum refusals of a pre-signed PUT are CHECKSUM_M
 		CHECK(server.Requests() == 1);
 	}
 }
+
+namespace {
+
+// Answers each request with the redirect `hops` gives its path, else 200 "ok".
+class RedirectServer {
+public:
+	RedirectServer() {
+		listen_fd_ = socket(AF_INET, SOCK_STREAM, 0);
+		REQUIRE(listen_fd_ >= 0);
+		sockaddr_in addr {};
+		addr.sin_family = AF_INET;
+		addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+		REQUIRE(bind(listen_fd_, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)) == 0);
+		REQUIRE(listen(listen_fd_, 8) == 0);
+		socklen_t len = sizeof(addr);
+		REQUIRE(getsockname(listen_fd_, reinterpret_cast<sockaddr *>(&addr), &len) == 0);
+		base = "http://127.0.0.1:" + std::to_string(ntohs(addr.sin_port));
+	}
+	~RedirectServer() {
+		stop_ = true;
+		thread_.join();
+		close(listen_fd_);
+	}
+	void Start(std::vector<std::pair<std::string, std::string>> hops) {
+		hops_ = std::move(hops);
+		thread_ = std::thread([this] {
+			while (!stop_) {
+				if (!Readable(listen_fd_, 50)) {
+					continue;
+				}
+				const int fd = accept(listen_fd_, nullptr, nullptr);
+				if (fd >= 0) {
+					Serve(fd);
+					close(fd);
+				}
+			}
+		});
+	}
+	std::vector<std::string> Requests() {
+		std::lock_guard<std::mutex> lock(mutex_);
+		return requests_;
+	}
+	std::string base;
+
+private:
+	static bool Readable(int fd, int ms) {
+		fd_set set;
+		FD_ZERO(&set);
+		FD_SET(fd, &set);
+		timeval tv {ms / 1000, (ms % 1000) * 1000};
+		return select(fd + 1, &set, nullptr, nullptr, &tv) > 0;
+	}
+	void Serve(int fd) {
+		std::string text;
+		char buf[4096];
+		size_t head_end = std::string::npos;
+		size_t want = 0;
+		while ((head_end == std::string::npos || text.size() < head_end + 4 + want) && Readable(fd, 2000)) {
+			const auto n = recv(fd, buf, sizeof(buf), 0);
+			if (n <= 0) {
+				break;
+			}
+			text.append(buf, static_cast<size_t>(n));
+			head_end = text.find("\r\n\r\n");
+			const auto length = StringUtil::Lower(text).find("content-length: ");
+			if (head_end != std::string::npos && length != std::string::npos && length < head_end) {
+				want = std::stoul(text.substr(length + 16));
+			}
+		}
+		if (text.empty()) {
+			return;
+		}
+		const auto method = text.substr(0, text.find(' '));
+		const auto rest = text.substr(method.size() + 1);
+		const auto path = rest.substr(0, rest.find(' '));
+		{
+			std::lock_guard<std::mutex> lock(mutex_);
+			requests_.push_back(method + " " + path + " " + text.substr(head_end + 4));
+		}
+		std::string reply = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok";
+		for (const auto &hop : hops_) {
+			if (hop.first == path) {
+				reply = "HTTP/1.1 307 Temporary Redirect\r\nLocation: " + hop.second +
+				        "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+			}
+		}
+		send(fd, reply.data(), reply.size(), 0);
+	}
+
+	int listen_fd_ = -1;
+	std::atomic<bool> stop_ {false};
+	std::thread thread_;
+	std::mutex mutex_;
+	std::vector<std::pair<std::string, std::string>> hops_;
+	std::vector<std::string> requests_;
+};
+
+void PutHello(ClientContext &context, const std::string &url) {
+	const std::string body = "hello";
+	HttpPutBytes(context, url, reinterpret_cast<const uint8_t *>(body.data()), body.size(), HttpEncoding::NONE, {});
+}
+
+} // namespace
+
+TEST_CASE("a redirect to plain http is refused, for downloads and uploads", "[external-location][redirect]") {
+	ScopedLoopbackHook off(nullptr);
+	Fixture f;
+	RedirectServer server;
+	server.Start({{"/start?X-Amz-Signature=sekrit", server.base + "/plain?X-Amz-Signature=sekrit2"}});
+	const auto url = server.base + "/start?X-Amz-Signature=sekrit";
+	std::string error;
+	try {
+		HttpGetBytes(f.context(), url);
+	} catch (const std::exception &e) {
+		error = e.what();
+	}
+	CHECK(error.find("refused a redirect") != std::string::npos);
+	CHECK(error.find("sekrit") == std::string::npos);
+	CHECK_THROWS(PutHello(f.context(), url));
+	for (const auto &request : server.Requests()) {
+		CHECK(request.find("/plain") == std::string::npos);
+	}
+}
+
+TEST_CASE("allowed redirects are followed, relative ones and uploads included", "[external-location][redirect]") {
+	ScopedLoopbackHook on("1");
+	Fixture f;
+	RedirectServer server;
+	server.Start({{"/a/start", "next?q=1"}, {"/a/next?q=1", "/b"}, {"/loop", "/loop"}});
+	CHECK(HttpGetBytes(f.context(), server.base + "/a/start") == "ok");
+	PutHello(f.context(), server.base + "/a/start");
+	const auto requests = server.Requests();
+	REQUIRE(requests.size() == 6);
+	CHECK(requests[2] == "GET /b ");
+	CHECK(requests[5] == "PUT /b hello");
+	CHECK_THROWS(HttpGetBytes(f.context(), server.base + "/loop"));
+}

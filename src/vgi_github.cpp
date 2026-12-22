@@ -41,6 +41,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <filesystem>
 #include <map>
 #include <mutex>
 #include <random>
@@ -286,7 +287,11 @@ std::string GithubApiGet(ClientContext &context, const std::string &url) {
 	}
 
 	std::string body;
-	auto response_handler = [](const HTTPResponse &) { return true; };
+	// Runs once per attempt: drop what a failed attempt already delivered.
+	auto response_handler = [&body](const HTTPResponse &) {
+		body.clear();
+		return true;
+	};
 	auto content_handler = [&body](const_data_ptr_t data, idx_t len) {
 		body.append(reinterpret_cast<const char *>(data), len);
 		return true;
@@ -734,7 +739,7 @@ std::string MetaEscape(const std::string &s) {
 }
 
 void WriteMeta(const std::string &meta_path, const GithubCoords &c, const std::string &digest,
-               const std::string &entrypoint) {
+               const std::string &entrypoint, const std::string &manifest_sha256, const std::string &installed_at) {
 	std::string body;
 	body += "owner=" + MetaEscape(c.owner) + "\n";
 	body += "repo=" + MetaEscape(c.repo) + "\n";
@@ -742,7 +747,8 @@ void WriteMeta(const std::string &meta_path, const GithubCoords &c, const std::s
 	body += "asset=" + MetaEscape(c.asset) + "\n";
 	body += "digest=" + MetaEscape(digest) + "\n";
 	body += "entrypoint=" + MetaEscape(entrypoint) + "\n";
-	body += "installed_at=" + std::to_string(static_cast<int64_t>(::time(nullptr))) + "\n";
+	body += "manifest=" + manifest_sha256 + "\n";
+	body += "installed_at=" + installed_at + "\n";
 	std::string tmp = meta_path + ".tmp";
 	try {
 		WriteFileBytes(tmp, body.data(), body.size());
@@ -1082,6 +1088,81 @@ std::string ExtractWorkerPackage(const std::string &contents, const std::string 
 	return result;
 }
 
+std::string GithubCacheKey(const GithubCoords &c) {
+	std::string key = c.owner + "/" + c.repo + "@" + c.tag + "/" + c.asset;
+	if (!c.member_hint.empty()) {
+		key += "#path=" + c.member_hint; // one archive, another executable
+	}
+	return key;
+}
+
+// Inside the install directory, so it is shared by every location that resolves to it
+// and goes when it goes.
+static const char *const kManifestName = ".vgi-manifest";
+
+std::string BuildInstallManifest(const std::string &dir) {
+	namespace stdfs = std::filesystem;
+	std::vector<std::string> lines;
+	const auto root = stdfs::u8path(dir);
+	for (auto &entry : stdfs::recursive_directory_iterator(root)) { // does not follow symlinks
+		const auto rel = entry.path().lexically_relative(root).generic_u8string();
+		if (rel == kManifestName) {
+			continue;
+		}
+		if (entry.is_symlink()) {
+			lines.push_back(rel + "\tlink\t" + stdfs::read_symlink(entry.path()).generic_u8string());
+		} else if (entry.is_regular_file()) {
+			lines.push_back(rel + "\tsha256\t" + Sha256Hex(ReadFileBytes(dir + "/" + rel)));
+		}
+	}
+	std::sort(lines.begin(), lines.end());
+	std::string manifest;
+	for (auto &line : lines) {
+		manifest += line + "\n";
+	}
+	return manifest;
+}
+
+bool InstallMatchesManifest(const std::string &dir, const std::string &manifest) {
+	std::unordered_set<std::string> present;
+	try {
+		for (auto &line : StringUtil::Split(BuildInstallManifest(dir), '\n')) {
+			present.insert(line);
+		}
+	} catch (const std::exception &) {
+		return false; // unreadable
+	}
+	for (auto &line : StringUtil::Split(manifest, '\n')) {
+		if (!line.empty() && present.find(line) == present.end()) {
+			return false;
+		}
+	}
+	return true;
+}
+
+// Whether the install `meta` describes may run. One made before manifests existed is
+// recorded as it stands, so upgrading does not need the network.
+static bool CachedInstallIntact(const std::string &meta_path, const GithubCoords &c, const std::string &dir,
+                                std::map<std::string, std::string> &meta) {
+	const auto manifest_path = dir + "/" + kManifestName;
+	auto manifest = ReadFileBytes(manifest_path);
+	if (meta["manifest"].empty()) {
+		if (manifest.empty()) {
+			try {
+				manifest = BuildInstallManifest(dir);
+				WriteFileBytes(manifest_path, manifest.data(), manifest.size());
+			} catch (const std::exception &) {
+				return true; // a read-only cache: nothing to check against
+			}
+			WriteMeta(meta_path, c, meta["digest"], meta["entrypoint"], Sha256Hex(manifest), meta["installed_at"]);
+			return true;
+		}
+	} else if (Sha256Hex(manifest) != meta["manifest"]) {
+		return false;
+	}
+	return InstallMatchesManifest(dir, manifest);
+}
+
 std::string ResolveGithubWorker(const std::string &location, ClientContext &context) {
 	auto &fs = LocalFs();
 
@@ -1110,7 +1191,7 @@ std::string ResolveGithubWorker(const std::string &location, ClientContext &cont
 	std::string cache = CacheDir(context);
 	MkdirP(cache);
 
-	std::string coord_key = c.owner + "/" + c.repo + "@" + c.tag + "/" + c.asset;
+	std::string coord_key = GithubCacheKey(c);
 	std::string coord_hash = Sha256Hex(coord_key).substr(0, 32);
 	std::string lock_path = cache + "/" + coord_hash + ".lock";
 	std::string meta_path = cache + "/" + coord_hash + ".meta";
@@ -1125,9 +1206,13 @@ std::string ResolveGithubWorker(const std::string &location, ClientContext &cont
 		auto ep_it = meta.find("entrypoint");
 		bool pin_ok = c.expected_sha256.empty() || meta["digest"] == c.expected_sha256;
 		if (pin_ok && ep_it != meta.end() && !ep_it->second.empty() && fs.FileExists(ep_it->second)) {
-			std::lock_guard<std::mutex> lk(g_resolved_mu);
-			g_resolved[location] = ep_it->second;
-			return ep_it->second;
+			const auto entrypoint = ep_it->second;
+			if (CachedInstallIntact(meta_path, c, cache + "/" + meta["digest"], meta)) {
+				std::lock_guard<std::mutex> lk(g_resolved_mu);
+				g_resolved[location] = entrypoint;
+				return entrypoint;
+			}
+			VGI_LOG(context, "github.cache_damaged", {{"location", location}, {"entrypoint", entrypoint}});
 		}
 	}
 
@@ -1203,10 +1288,16 @@ std::string ResolveGithubWorker(const std::string &location, ClientContext &cont
 	MkdirP(tmpdir);
 
 	std::string entrypoint;
+	std::string manifest;
 	try {
 		std::string ep_in_tmp = ExtractFullTree(bytes, c.asset, tmpdir, c.member_hint);
 		CodesignAdHoc(ep_in_tmp);
 		std::string rel = ep_in_tmp.substr(tmpdir.size()); // "/<member>"
+		manifest = BuildInstallManifest(tmpdir);
+		WriteFileBytes(tmpdir + "/" + kManifestName, manifest.data(), manifest.size());
+		if (fs.DirectoryExists(final_dir) && !InstallMatchesManifest(final_dir, manifest)) {
+			RmRf(final_dir); // a damaged install of this same archive
+		}
 		try {
 			fs.MoveFile(tmpdir, final_dir);
 		} catch (...) {
@@ -1222,7 +1313,8 @@ std::string ResolveGithubWorker(const std::string &location, ClientContext &cont
 		throw;
 	}
 
-	WriteMeta(meta_path, c, digest, entrypoint);
+	WriteMeta(meta_path, c, digest, entrypoint, Sha256Hex(manifest),
+	          std::to_string(static_cast<int64_t>(::time(nullptr))));
 	{
 		std::lock_guard<std::mutex> lk(g_resolved_mu);
 		g_resolved[location] = entrypoint;

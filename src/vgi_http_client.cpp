@@ -806,6 +806,7 @@ std::string HttpPostArrowIpc(ClientContext &context, const std::string &url, con
 	                 challenge->resource_metadata_url.c_str());
 
 	// Runs (or waits for) the OAuth flow.
+	challenge->server_origin = ExtractOrigin(url);
 	auto new_token = auth->HandleUnauthorized(*challenge, context);
 
 	result = HttpPostArrowIpcInternal(context, url, body, new_token, cookie_jar, response, cached_http_params,
@@ -932,12 +933,63 @@ UnaryResponseResult HttpInvokeUnary(ClientContext &context, const std::string &w
 	throw Exception(extra_info, data.Type(), message);
 }
 
-std::string HttpGetBytes(ClientContext &context, const std::string &url, ClientContext *cancellation,
+std::string ResolveRedirectUrl(const std::string &from, const std::string &location) {
+	const auto scheme_end = location.find("://");
+	if (scheme_end != std::string::npos && location.find_first_of("/?#") > scheme_end) {
+		return location;
+	}
+	const auto from_scheme = from.find("://");
+	if (from_scheme == std::string::npos) {
+		return location;
+	}
+	if (StringUtil::StartsWith(location, "//")) {
+		return from.substr(0, from_scheme + 1) + location;
+	}
+	const auto path_start = from.find_first_of("/?#", from_scheme + 3);
+	const auto origin = from.substr(0, path_start);
+	if (StringUtil::StartsWith(location, "/")) {
+		return origin + location;
+	}
+	auto path = path_start == std::string::npos ? std::string("/") : from.substr(path_start);
+	path = path.substr(0, path.find_first_of("?#"));
+	if (StringUtil::StartsWith(location, "?")) {
+		return origin + (path.empty() ? "/" : path) + location;
+	}
+	const auto last_slash = path.rfind('/');
+	return origin + (last_slash == std::string::npos ? std::string("/") : path.substr(0, last_slash + 1)) + location;
+}
+
+std::string NextRedirect(ClientContext &context, const std::string &url, const HTTPResponse &response,
+                         bool keeps_method, int &redirects) {
+	const int status = static_cast<int>(response.status);
+	const bool same_method = status == 307 || status == 308;
+	const bool redirect = same_method || (!keeps_method && (status == 301 || status == 302 || status == 303));
+	if (!redirect || !response.HasHeader("Location")) {
+		return std::string();
+	}
+	auto next = ResolveRedirectUrl(url, response.GetHeaderValue("Location"));
+	next = next.substr(0, next.find('#'));
+	// Either URL may be pre-signed.
+	const auto shown = RedactPresignedUrl(url);
+	const auto shown_next = RedactPresignedUrl(next);
+	if (!ExternalLocationUrlAllowed(context, next)) {
+		throw IOException(BuildHttpExtraInfo(http_error::kUnsupported, shown, status),
+		                  "VGI refused a redirect from %s to %s: the target must be https://", shown, shown_next);
+	}
+	if (++redirects > kMaxHttpRedirects) {
+		throw IOException(BuildHttpExtraInfo(http_error::kHttpError, shown, status),
+		                  "VGI gave up after %d redirects [url: %s]", kMaxHttpRedirects, shown);
+	}
+	return next;
+}
+
+std::string HttpGetBytes(ClientContext &context, const std::string &first_url, ClientContext *cancellation,
                          HttpSecrets secrets, uint64_t max_bytes) {
 	auto &db = *context.db;
 	auto &http_util = HTTPUtil::Get(db);
 	HTTPHeaders headers;
 	std::unique_ptr<HTTPParams> params;
+	std::string url = first_url;
 	if (secrets == HttpSecrets::LOOKUP) {
 		params = InitHttpParamsWithSecrets(context, url);
 	} else {
@@ -947,6 +999,7 @@ std::string HttpGetBytes(ClientContext &context, const std::string &url, ClientC
 		headers.Insert("User-Agent", SecretFreeUserAgent(context));
 	}
 	ApplyStorageTransferParams(context, *params);
+	params->follow_location = false; // see NextRedirect
 
 	headers.Insert("X-VGI-Accept-Encoding", ClientAcceptEncoding());
 	// No auth headers: pre-signed URLs reject an extra Authorization header.
@@ -981,14 +1034,13 @@ std::string HttpGetBytes(ClientContext &context, const std::string &url, ClientC
 		return true;
 	};
 	// Callers fetch pre-signed URLs: never report the query.
-	const auto shown = RedactPresignedUrl(url);
+	auto shown = RedactPresignedUrl(url);
 	auto throw_too_large = [&]() {
 		throw IOException(BuildHttpExtraInfo(http_error::kResponseTooLarge, shown),
 		                  "VGI external location exceeds vgi_external_location_max_bytes (%llu) [url: %s]",
 		                  static_cast<unsigned long long>(max_bytes), shown);
 	};
 
-	GetRequestInfo get(url, headers, *params, response_handler, content_handler);
 #if VGI_ENGINE_HAS_HTTP_CANCELLATION
 	params->interrupt_context.reset();
 	if (cancellation) {
@@ -996,13 +1048,22 @@ std::string HttpGetBytes(ClientContext &context, const std::string &url, ClientC
 	}
 #endif
 	unique_ptr<HTTPResponse> response;
-	try {
-		response = http_util.Request(get);
-	} catch (std::exception &e) {
-		RethrowRedactingUrl(e, url, shown);
-	}
-	if (IsInterruptedRequest(cancellation, response.get())) {
-		throw InterruptException();
+	for (int redirects = 0;;) {
+		GetRequestInfo get(url, headers, *params, response_handler, content_handler);
+		try {
+			response = http_util.Request(get);
+		} catch (std::exception &e) {
+			RethrowRedactingUrl(e, url, shown);
+		}
+		if (IsInterruptedRequest(cancellation, response.get())) {
+			throw InterruptException();
+		}
+		auto next = response ? NextRedirect(context, url, *response, /*keeps_method=*/false, redirects) : std::string();
+		if (next.empty()) {
+			break;
+		}
+		url = std::move(next);
+		shown = RedactPresignedUrl(url);
 	}
 	if (over_limit) {
 		throw_too_large();
@@ -1688,13 +1749,14 @@ void HttpPutBytes(ClientContext &context, const std::string &url, const std::vec
 	HttpPutBytes(context, url, data.data(), data.size(), encoding, extra_headers);
 }
 
-void HttpPutBytes(ClientContext &context, const std::string &url, const uint8_t *data, size_t size,
+void HttpPutBytes(ClientContext &context, const std::string &first_url, const uint8_t *data, size_t size,
                   HttpEncoding encoding, const std::vector<std::pair<std::string, std::string>> &extra_headers) {
 	auto &db = *context.db;
 	auto &http_util = HTTPUtil::Get(db);
 	// A pre-signed upload URL: no secrets (see vgi_http_params.hpp).
 	auto params = InitSecretFreeHttpParams(context);
 	ApplyStorageTransferParams(context, *params);
+	params->follow_location = false; // see NextRedirect
 
 	HTTPHeaders headers;
 	headers.Insert("User-Agent", SecretFreeUserAgent(context));
@@ -1722,14 +1784,23 @@ void HttpPutBytes(ClientContext &context, const std::string &url, const uint8_t 
 	}
 
 	// A pre-signed upload URL: never report its query.
-	const auto shown = RedactPresignedUrl(url);
-	PutRequestInfo put(url, headers, *params, reinterpret_cast<const_data_ptr_t>(body_data),
-	                   static_cast<idx_t>(body_size), content_type);
+	std::string url = first_url;
+	auto shown = RedactPresignedUrl(url);
 	unique_ptr<HTTPResponse> response;
-	try {
-		response = http_util.Request(put);
-	} catch (std::exception &e) {
-		RethrowRedactingUrl(e, url, shown);
+	for (int redirects = 0;;) {
+		PutRequestInfo put(url, headers, *params, reinterpret_cast<const_data_ptr_t>(body_data),
+		                   static_cast<idx_t>(body_size), content_type);
+		try {
+			response = http_util.Request(put);
+		} catch (std::exception &e) {
+			RethrowRedactingUrl(e, url, shown);
+		}
+		auto next = response ? NextRedirect(context, url, *response, /*keeps_method=*/true, redirects) : std::string();
+		if (next.empty()) {
+			break;
+		}
+		url = std::move(next);
+		shown = RedactPresignedUrl(url);
 	}
 	if (!response) {
 		throw IOException(BuildHttpExtraInfo(http_error::kTransportFailure, shown),

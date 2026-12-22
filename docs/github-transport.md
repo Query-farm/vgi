@@ -147,6 +147,13 @@ is required.
   immutable extracted tree, across concurrent DuckDB processes (coordinate-keyed
   cross-process write-lock, atomic directory install — via DuckDB's cross-platform
   FileSystem).
+- **Checked before use.** An install records a manifest: the SHA-256 of every file and
+  the target of every symlink. The first time a process uses a cached worker it checks
+  them, and an install with a changed or missing file is downloaded again. Files added
+  later (`__pycache__`) are ignored. An install made before manifests existed is
+  recorded as it stands on first use. This catches damage and stray edits; it is not a
+  defense against someone who can write to the cache directory, who could rewrite the
+  manifest too.
 - macOS arm64: the extracted binary is ad-hoc code-signed (`codesign --deep -s -`) so
   unsigned Mach-O / nested dylibs aren't `SIGKILL`ed at exec.
 - No automatic eviction in v1 — clear with `SELECT * FROM vgi_github_cache_flush();`

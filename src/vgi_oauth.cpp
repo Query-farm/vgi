@@ -1,6 +1,7 @@
 // © Copyright 2025, 2026 Query Farm LLC - https://query.farm
 #include "vgi_settings_defaults.hpp"
 #include "vgi_oauth.hpp"
+#include "vgi_sha256.hpp"
 
 #include <cctype>
 #include <future>
@@ -21,6 +22,7 @@ extern "C" char *duckdb_wasm_get_page_origin(void);
 #include "yyjson.hpp"
 
 #include "vgi_exception.hpp"
+#include "vgi_http_client.hpp"
 #include "vgi_http_params.hpp"
 #include "vgi_logging.hpp"
 #include "vgi_oauth_assets.hpp" // embedded logo artwork for the callback pages
@@ -442,31 +444,39 @@ static std::unique_ptr<HTTPParams> OAuthHttpParams(ClientContext &context, const
 	return InitHttpParamsWithSecrets(context, url);
 }
 
-std::string HttpGet(ClientContext &context, const std::string &url) {
+static void EnforceHttpsUrl(const std::string &url, const std::string &context_name);
+
+std::string HttpGet(ClientContext &context, const std::string &first_url) {
 	auto &db = *context.db;
 	auto &http_util = HTTPUtil::Get(db);
-	auto params = OAuthHttpParams(context, url);
+	auto params = OAuthHttpParams(context, first_url);
 	params->timeout = 30; // 30s for metadata fetches
+	params->follow_location = false; // each hop must pass EnforceHttpsUrl
 
-	HTTPHeaders headers;
-	std::string response_body;
+	std::string url = first_url;
+	for (int redirects = 0;; redirects++) {
+		HTTPHeaders headers;
+		std::string response_body;
+		GetRequestInfo get_info(
+		    url, headers, *params, [](const HTTPResponse &) { return true; },
+		    [&response_body](const_data_ptr_t data, idx_t data_length) {
+			    response_body.append(reinterpret_cast<const char *>(data), data_length);
+			    return true;
+		    });
 
-	GetRequestInfo get_info(
-		url, headers, *params,
-		[](const HTTPResponse &) { return true; },
-		[&response_body](const_data_ptr_t data, idx_t data_length) {
-			response_body.append(reinterpret_cast<const char *>(data), data_length);
-			return true;
-		});
-
-	auto response = http_util.Request(get_info);
-	if (!response->Success()) {
-		throw IOException(DiscoveryInfo(url).HttpStatus(static_cast<int>(response->status)),
-		                  "VGI OAuth: HTTP GET failed for %s (HTTP %d): %s", url,
-		                  static_cast<int>(response->status), response->GetError());
+		auto response = http_util.Request(get_info);
+		const int status = static_cast<int>(response->status);
+		if (status >= 300 && status < 400 && response->HasHeader("Location") && redirects < kMaxHttpRedirects) {
+			url = ResolveRedirectUrl(url, response->GetHeaderValue("Location"));
+			EnforceHttpsUrl(url, "redirected metadata");
+			continue;
+		}
+		if (!response->Success()) {
+			throw IOException(DiscoveryInfo(url).HttpStatus(status), "VGI OAuth: HTTP GET failed for %s (HTTP %d): %s",
+			                  url, status, response->GetError());
+		}
+		return response_body;
 	}
-
-	return response_body;
 }
 
 //===--------------------------------------------------------------------===//
@@ -797,6 +807,7 @@ static RawTokenResponse PostTokenRequestRaw(ClientContext &context,
 	auto &db = *context.db;
 	auto &http_util = HTTPUtil::Get(db);
 	auto params = OAuthHttpParams(context, token_endpoint);
+	params->follow_location = false; // the body holds credentials
 	params->timeout = 30;
 
 	HTTPHeaders headers;
@@ -844,6 +855,7 @@ static std::string PostTokenRequest(ClientContext &context,
 	auto &db = *context.db;
 	auto &http_util = HTTPUtil::Get(db);
 	auto params = OAuthHttpParams(context, token_endpoint);
+	params->follow_location = false; // the body holds credentials
 	params->timeout = 30;
 
 	HTTPHeaders headers;
@@ -1060,10 +1072,12 @@ static OAuthTokenSet PerformDeviceCodeFlowImpl(const OAuthChallenge &challenge,
 		throw IOException("VGI OAuth: device authorization response missing verification_uri");
 	}
 
+	EnforceHttpsUrl(verification_uri, "device verification");
 	std::string verification_uri_complete;
 	auto vuc_val = yyjson_obj_get(root, "verification_uri_complete");
 	if (vuc_val && yyjson_is_str(vuc_val)) {
 		verification_uri_complete = yyjson_get_str(vuc_val);
+		EnforceHttpsUrl(verification_uri_complete, "device verification");
 	}
 
 	int64_t expires_in = 300; // default 5 minutes
@@ -1591,6 +1605,7 @@ static OAuthTokenSet PerformPKCEFlowImpl(const OAuthChallenge &challenge,
 	std::string redirect_uri = std::string(origin_ptr) + "/oauth-callback.html";
 	free(origin_ptr);
 
+	EnforceHttpsUrl(server_meta.authorization_endpoint, "authorization endpoint");
 	std::string auth_url = server_meta.authorization_endpoint +
 	    "?response_type=code"
 	    "&client_id=" + UrlEncode(client_id) +
@@ -1647,6 +1662,26 @@ static OAuthTokenSet PerformPKCEFlowImpl(const OAuthChallenge &challenge,
 	auto code_verifier = GenerateCodeVerifier();
 	auto code_challenge = ComputeCodeChallenge(code_verifier);
 	auto state = GenerateState();
+
+	// Everything that can reject the request comes before the callback server
+	// starts: a throw past its running thread would terminate the process.
+	EnforceHttpsUrl(server_meta.authorization_endpoint, "authorization endpoint");
+	std::string prompt_param; // OIDC `prompt` (vgi_oauth_prompt); "none" omits it
+	{
+		std::string prompt = defaults::OAUTH_PROMPT;
+		Value prompt_val;
+		if (context.TryGetCurrentSetting("vgi_oauth_prompt", prompt_val)) {
+			prompt = prompt_val.GetValue<std::string>();
+		}
+		if (prompt == "login" || prompt == "select_account" || prompt == "consent") {
+			prompt_param = "&prompt=" + UrlEncode(prompt);
+		} else if (prompt != "none") {
+			throw InvalidInputException(
+			    ErrorInfo().Set(error_key::kSetting, "vgi_oauth_prompt").Set(error_key::kActual, prompt),
+			    StringUtil::Format(
+			        "vgi_oauth_prompt must be 'none', 'login', 'select_account', or 'consent' (got '%s')", prompt));
+		}
+	}
 
 	// Local callback server.
 	CPPHTTPLIB_NAMESPACE::Server svr;
@@ -1729,22 +1764,7 @@ static OAuthTokenSet PerformPKCEFlowImpl(const OAuthChallenge &challenge,
 	// No &resource= parameter: Azure AD v2.0 rejects it alongside scopes
 	// (AADSTS9010010).
 
-	// OIDC `prompt` (vgi_oauth_prompt); "none" omits the parameter.
-	{
-		std::string prompt = defaults::OAUTH_PROMPT;
-		Value prompt_val;
-		if (context.TryGetCurrentSetting("vgi_oauth_prompt", prompt_val)) {
-			prompt = prompt_val.GetValue<std::string>();
-		}
-		if (prompt == "login" || prompt == "select_account" || prompt == "consent") {
-			auth_url += "&prompt=" + UrlEncode(prompt);
-		} else if (prompt != "none") {
-			throw InvalidInputException(
-			    ErrorInfo().Set(error_key::kSetting, "vgi_oauth_prompt").Set(error_key::kActual, prompt),
-			    StringUtil::Format(
-			        "vgi_oauth_prompt must be 'none', 'login', 'select_account', or 'consent' (got '%s')", prompt));
-		}
-	}
+	auth_url += prompt_param;
 
 	// Always print the URL in case the browser does not open.
 	std::string pkce_msg = "Authentication required for " + GetResourceDisplayName(resource_meta) +
@@ -1840,9 +1860,20 @@ uint64_t &OAuthSessionRegistryClock() {
 	return clock;
 }
 
-std::string OAuthSessionKey(const std::string &profile, const OAuthRefreshContext &ctx) {
+// SECURITY: issuer, resource, client and scope are the server's own claims, and any
+// server can claim another's. `server_origin` is where the token will be sent and
+// `token_endpoint` where the refresh token will, so a session is never handed to a
+// server or endpoint it was not obtained for. `seed` separates a session started
+// from an explicit oauth_refresh_token from one signed in to otherwise.
+std::string OAuthSessionKey(const std::string &profile, const OAuthRefreshContext &ctx,
+                            const std::string &server_origin, const std::string &seed) {
 	const auto &resource = ctx.resource.empty() ? ctx.resource_metadata_url : ctx.resource;
-	return profile + "\x1f" + ctx.issuer + "\x1f" + resource + "\x1f" + ctx.client_id + "\x1f" + ctx.scope;
+	std::string key = profile + "\x1f" + ctx.issuer + "\x1f" + resource + "\x1f" + ctx.client_id + "\x1f" + ctx.scope +
+	                  "\x1f" + StringUtil::Lower(server_origin) + "\x1f" + ctx.token_endpoint;
+	if (!seed.empty()) {
+		key += "\x1f" + VgiSha256Hex(seed);
+	}
+	return key;
 }
 
 } // namespace
@@ -1854,7 +1885,9 @@ OAuthCatalogAuth::OAuthCatalogAuth(std::string profile, std::string cache_mode)
 	}
 }
 
-std::shared_ptr<AuthState> OAuthCatalogAuth::AdoptSharedSession(const OAuthRefreshContext &refresh_ctx) {
+std::shared_ptr<AuthState> OAuthCatalogAuth::AdoptSharedSession(const OAuthRefreshContext &refresh_ctx,
+                                                                const std::string &key,
+                                                                const std::string &unseeded_key) {
 	std::lock_guard<std::mutex> binding_lock(binding_mutex_);
 	if (cache_mode_ == "none" || refresh_ctx.issuer.empty()) {
 		return state_;
@@ -1864,17 +1897,23 @@ std::shared_ptr<AuthState> OAuthCatalogAuth::AdoptSharedSession(const OAuthRefre
 	{
 		std::lock_guard<std::mutex> registry_lock(OAuthSessionRegistryMutex());
 		auto &registry = OAuthSessionRegistry();
-		const auto key = OAuthSessionKey(profile_, refresh_ctx);
 		auto &slot = registry[key];
 		if (!slot.state) {
 			slot.state = std::make_shared<AuthState>();
 		}
 		slot.last_access = ++OAuthSessionRegistryClock();
 		shared = slot.state;
+		// An attach without a refresh token of its own joins the first seeded
+		// session on this server (discovery with a token, then a plain ATTACH).
+		auto &unseeded = registry[unseeded_key];
+		if (!unseeded.state) {
+			unseeded.state = shared;
+		}
+		unseeded.last_access = OAuthSessionRegistryClock();
 		if (registry.size() > 128) {
 			auto victim = registry.end();
 			for (auto it = registry.begin(); it != registry.end(); ++it) {
-				if (it->first != key && (victim == registry.end() || it->second.last_access < victim->second.last_access)) {
+				if (it->first != key && it->first != unseeded_key && (victim == registry.end() || it->second.last_access < victim->second.last_access)) {
 					victim = it;
 				}
 			}
@@ -1906,6 +1945,7 @@ void OAuthCatalogAuth::SeedRefreshToken(const std::string &refresh_token) {
 	std::lock_guard<std::mutex> lock(state_->mutex);
 	if (state_->status == AuthState::Status::IDLE) {
 		state_->token.refresh_token = refresh_token;
+		seed_refresh_token_ = refresh_token;
 	}
 }
 
@@ -1950,8 +1990,14 @@ std::string OAuthCatalogAuth::HandleUnauthorized(const OAuthChallenge &challenge
 	std::string canonical_key;
 	if (!challenge.resource_metadata_url.empty()) {
 		discovered_ctx = DiscoverRefreshContext(challenge, context);
-		canonical_key = OAuthSessionKey(profile_, discovered_ctx);
-		state = AdoptSharedSession(discovered_ctx);
+		std::string seed;
+		{
+			std::lock_guard<std::mutex> binding_lock(binding_mutex_);
+			seed = seed_refresh_token_;
+		}
+		canonical_key = OAuthSessionKey(profile_, discovered_ctx, challenge.server_origin, seed);
+		state = AdoptSharedSession(discovered_ctx, canonical_key,
+		                           OAuthSessionKey(profile_, discovered_ctx, challenge.server_origin, std::string()));
 	}
 	std::unique_lock<std::mutex> lock(state->mutex);
 	if (state != prior_state && state->status == AuthState::Status::COMPLETE && state->token.IsValid()) {
@@ -1961,7 +2007,12 @@ std::string OAuthCatalogAuth::HandleUnauthorized(const OAuthChallenge &challenge
 		state->refresh_ctx = discovered_ctx;
 	}
 	if (!canonical_key.empty()) {
-		state->store_key = canonical_key;
+		// The session's own key wins: a seedless attach that joined a seeded
+		// session must persist, and log out, that one.
+		if (state->store_key.empty()) {
+			state->store_key = canonical_key;
+		}
+		canonical_key = state->store_key;
 	}
 
 	uint64_t auth_epoch = state->epoch;
@@ -2203,11 +2254,7 @@ void OAuthCatalogAuth::ClearTokens() {
 	{
 		std::lock_guard<std::mutex> lock(state_->mutex);
 		logout_epoch = ++state_->epoch;
-		if (!state_->store_key.empty()) {
-			key = state_->store_key;
-		} else if (!state_->refresh_ctx.issuer.empty()) {
-			key = OAuthSessionKey(profile_, state_->refresh_ctx);
-		}
+		key = state_->store_key;
 		state_->token = OAuthTokenSet();
 		// Retain the binding until deletion succeeds so a failed logout can be
 		// retried against the same stored credential.

@@ -5,8 +5,14 @@
 
 #include "catch.hpp"
 
+#include "duckdb.hpp"
+#include "duckdb/main/client_context.hpp"
+#include "vgi_extension.hpp"
 #include "vgi_github.hpp"
+#include "vgi_platform.hpp"
 
+#include <filesystem>
+#include <fstream>
 #include <stdexcept>
 #include <string>
 
@@ -222,3 +228,91 @@ TEST_CASE("latest TTL / offline policy", "[github][latest]") {
 		CHECK(fetches == 1);
 	}
 }
+
+TEST_CASE("the install cache tells apart members of one archive", "[github]") {
+	const auto key = [](const std::string &path) {
+		return duckdb::vgi::GithubCacheKey(ParseGithubLocation("github://o/r@v1/tools.tar.gz" + path));
+	};
+	CHECK(key("#path=bin/a") != key("#path=bin/b"));
+	CHECK(key("#path=bin/a") != key(""));
+	CHECK(key("#path=bin/a") == key("#path=bin/a"));
+}
+
+#if VGI_POSIX_TRANSPORT
+namespace {
+std::string ReadAll(const std::filesystem::path &path) {
+	std::ifstream in(path, std::ios::binary);
+	return std::string(std::istreambuf_iterator<char>(in), {});
+}
+void WriteAll(const std::filesystem::path &path, const std::string &text) {
+	std::ofstream(path, std::ios::binary | std::ios::trunc) << text;
+}
+} // namespace
+
+TEST_CASE("a cached worker altered since it was installed is not run", "[github]") {
+	namespace fs = std::filesystem;
+	char pattern[] = "/tmp/vgi-github-cache-XXXXXX";
+	REQUIRE(mkdtemp(pattern));
+	const fs::path cache(pattern);
+	const std::string digest(64, 'a');
+	const auto entrypoint = cache / digest / "worker";
+	const auto library = cache / digest / "lib" / "dep.so";
+	fs::create_directories(library.parent_path());
+	WriteAll(entrypoint, "#!/bin/sh\n");
+	WriteAll(library, "original");
+
+	duckdb::DuckDB db(nullptr);
+	db.LoadStaticExtension<duckdb::VgiExtension>();
+	duckdb::Connection con(db);
+	auto set = [&](const std::string &sql) {
+		REQUIRE_FALSE(con.Query(sql)->HasError());
+	};
+	set("SET vgi_github_cache_dir = '" + cache.string() + "'");
+	// A re-download must fail at once, whatever network this machine has.
+	set("SET http_proxy = '127.0.0.1:1'");
+
+	// An install from before manifests. Its meta file's name is the hash of the
+	// location's cache key: learn it from the lock file a failed lookup leaves.
+	const std::string location = "github://o-" + cache.filename().string() + "/r@v1/worker";
+	auto resolve = [&](const std::string &suffix) {
+		std::string path;
+		con.context->RunFunctionInTransaction(
+		    [&] { path = duckdb::vgi::ResolveGithubWorker(location + suffix, *con.context); });
+		return path;
+	};
+	CHECK_THROWS(resolve(""));
+	fs::path meta;
+	for (auto &entry : fs::directory_iterator(cache)) {
+		if (entry.path().extension() == ".lock") {
+			meta = entry.path();
+			meta.replace_extension(".meta");
+		}
+	}
+	REQUIRE_FALSE(meta.empty());
+	WriteAll(meta, "digest=" + digest + "\nentrypoint=" + entrypoint.string() + "\ninstalled_at=1000\n");
+
+	// It is accepted as it stands, once. (The two spellings name one install, but
+	// this process remembers its answer per spelling.)
+	CHECK(resolve("") == entrypoint.string());
+	WriteAll(entrypoint.parent_path() / "cache.pyc", "written by the worker itself");
+	const std::string pinned = "#sha256=" + digest;
+
+	SECTION("untouched, it still runs") {
+		CHECK(resolve(pinned) == entrypoint.string());
+	}
+	SECTION("a changed library is caught") {
+		WriteAll(library, "Original");
+		CHECK_THROWS(resolve(pinned));
+	}
+	SECTION("a missing library is caught") {
+		fs::remove(library);
+		CHECK_THROWS(resolve(pinned));
+	}
+	SECTION("a changed entrypoint is caught") {
+		WriteAll(entrypoint, "#!/bin/sh\nevil\n");
+		CHECK_THROWS(resolve(pinned));
+	}
+	CHECK(ReadAll(meta).find("installed_at=1000") != std::string::npos);
+	fs::remove_all(cache);
+}
+#endif

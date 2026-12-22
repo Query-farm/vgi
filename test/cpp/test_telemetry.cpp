@@ -41,6 +41,12 @@ TEST_CASE("VgiScrubLocation redacts launch: argv token flags", "[telemetry]") {
 	CHECK(VgiScrubLocation("launch:python -m worker --port 5000") == "launch:python -m worker --port 5000");
 }
 
+TEST_CASE("VgiScrubLocation redacts token flags of a bare worker command", "[telemetry]") {
+	CHECK(VgiScrubLocation("my-worker --token SEKRET --port 5000") == "my-worker --token REDACTED --port 5000");
+	CHECK(VgiScrubLocation("my-worker --password=hunter2") == "my-worker --password=REDACTED");
+	CHECK(VgiScrubLocation("uv run my-worker --port 5000") == "uv run my-worker --port 5000");
+}
+
 TEST_CASE("VgiClassifyTransport routes each scheme", "[telemetry]") {
 	auto classify = [](const std::string &loc) { return VgiClassifyTransport(loc); };
 

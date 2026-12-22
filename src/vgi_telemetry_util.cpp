@@ -83,8 +83,7 @@ std::string RedactQuery(const std::string &query) {
 // Redact token-shaped tokens in a `launch:<argv>` payload. Best-effort, operates
 // on whitespace-split tokens: handles `--flag value`, `--flag=value`, and bare
 // `key=value` forms whose key/flag name is sensitive.
-std::string ScrubLaunchArgv(const std::string &launch_loc) {
-	const std::string prefix = "launch:";
+std::string ScrubArgv(const std::string &launch_loc, const std::string &prefix) {
 	const std::string argv = launch_loc.substr(prefix.size());
 	std::stringstream ss(argv);
 	std::string tok;
@@ -156,9 +155,11 @@ std::string VgiScrubLocation(const std::string &location) {
 		loc = redacted.empty() ? base : base + "?" + redacted;
 	}
 
-	// 3. Redact token-shaped flags in a launch: argv.
+	// 3. Redact token-shaped flags in a launch: argv or a bare worker command.
 	if (StartsWith(loc, "launch:")) {
-		loc = ScrubLaunchArgv(loc);
+		loc = ScrubArgv(loc, "launch:");
+	} else if (VgiClassifyTransport(location).type == "subprocess") {
+		loc = ScrubArgv(loc, "");
 	}
 
 	return loc;

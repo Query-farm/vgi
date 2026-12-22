@@ -39,6 +39,9 @@ struct GithubCoords {
 	bool is_latest = false;
 };
 
+// What the install cache is keyed on: the asset, and the archive member when pinned.
+std::string GithubCacheKey(const GithubCoords &c);
+
 // Parse a `github://owner/repo@tag/asset[#sha256=<hex>][#path=<member>]` location.
 // Throws std::invalid_argument on a malformed/empty field.
 GithubCoords ParseGithubLocation(const std::string &location);
@@ -146,6 +149,14 @@ std::string PinGithubLatestLocation(const std::string &location, ClientContext &
 // SHA256 (see top of file) before extracting, and move the tree atomically into
 // the cache. Cross-process safe via a coordinate-keyed FileSystem write lock.
 std::string ResolveGithubWorker(const std::string &location, ClientContext &context);
+
+// What an install directory holds: one line per regular file (SHA-256) and symlink
+// (target), sorted by path. Recorded at install time and checked before a cached
+// worker is run, so a damaged or altered install is downloaded again.
+std::string BuildInstallManifest(const std::string &dir);
+// Whether every file and symlink `manifest` names is still there unchanged. Files it
+// does not name are fine: a worker may write caches (__pycache__) next to itself.
+bool InstallMatchesManifest(const std::string &dir, const std::string &manifest);
 
 // Row of the vgi_github_cache() diagnostic.
 struct GithubCacheEntry {

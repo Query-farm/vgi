@@ -9,6 +9,7 @@
 
 #include "vgi_oauth.hpp"
 #include "vgi_cache_identity.hpp"
+#include "vgi_secret_storage.hpp"
 
 #include <chrono>
 #include <cstdlib>
@@ -422,4 +423,20 @@ TEST_CASE("ParseAuthParams tolerates extra whitespace", "[oauth]") {
 	auto p = duckdb::vgi::ParseAuthParams("  resource_metadata = \"https://x\"  ,  client_id = \"c\"  ");
 	REQUIRE(p["resource_metadata"] == "https://x");
 	REQUIRE(p["client_id"] == "c");
+}
+
+TEST_CASE("a fetched secret's lifetime is bounded", "[oauth][secret-ttl]") {
+	using duckdb::vgi::SecretCacheTtlSeconds;
+	constexpr int64_t kDay = duckdb::vgi::kMaxSecretTtlSeconds;
+	constexpr int64_t kForever = INT64_MAX;
+	const int64_t now = 1800000000;
+	CHECK(SecretCacheTtlSeconds(600, 300, 0, now) == 600);
+	CHECK(SecretCacheTtlSeconds(0, 300, 0, now) == 300);
+	// Unbounded, this would overflow the clock it is added to.
+	CHECK(SecretCacheTtlSeconds(kForever, 300, 0, now) == kDay);
+	// A session that asked for longer than the cap keeps what it asked for.
+	CHECK(SecretCacheTtlSeconds(kForever, 3 * kDay, 0, now) == 3 * kDay);
+	CHECK(SecretCacheTtlSeconds(600, 300, now + 60, now) == 60);
+	CHECK(SecretCacheTtlSeconds(600, 300, now - 60, now) == 0);
+	CHECK(SecretCacheTtlSeconds(600, 300, kForever, now) == 600);
 }

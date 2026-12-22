@@ -20,6 +20,9 @@ namespace vgi {
 struct OAuthChallenge {
 	std::string resource_metadata_url;
 	std::string client_id;
+	// Origin of the server that answered 401. Set by the HTTP client; everything
+	// else about a challenge is that server's claim.
+	std::string server_origin;
 };
 
 struct OAuthResourceMetadata {
@@ -199,11 +202,13 @@ public:
 	bool WasInteractive() const override;
 
 private:
-	std::shared_ptr<AuthState> AdoptSharedSession(const OAuthRefreshContext &refresh_ctx);
+	std::shared_ptr<AuthState> AdoptSharedSession(const OAuthRefreshContext &refresh_ctx, const std::string &key,
+	                                              const std::string &unseeded_key);
 	mutable std::mutex binding_mutex_;
 	std::shared_ptr<AuthState> state_;
 	std::string profile_;
 	std::string cache_mode_;
+	std::string seed_refresh_token_; // explicit oauth_refresh_token; binding_mutex_
 };
 
 // Stateless auth flow helpers used by OAuthCatalogAuth.
