@@ -356,8 +356,8 @@ void HttpFunctionConnection::BufferDataBatches(VgiBufferPtr owned, size_t offset
 		if (context_.IsInterrupted()) {
 			throw InterruptException();
 		}
-		// A stream that ends early or carries a malformed message ends the
-		// response (lenient HTTP bodies), except for a prepared query.
+		// A malformed or cut-short message is an error: the rest of the response
+		// is lost. A body that stops at a message boundary reads as EOS.
 		VgiBatchPtr batch;
 		try {
 			batch = reader->ReadNext();
@@ -365,7 +365,8 @@ void HttpFunctionConnection::BufferDataBatches(VgiBufferPtr owned, size_t offset
 			if (function_name_ == VGI_QUERY_EXECUTOR) {
 				throw IOException("vgi_query response contains an invalid Arrow batch: %s", RawMessageOf(e));
 			}
-			break;
+			throw IOException(violation, "VGI HTTP response for '%s' contains an invalid Arrow stream: %s", function_name_,
+			                  RawMessageOf(e));
 		}
 		if (!batch) {
 			break;
@@ -1147,13 +1148,14 @@ VgiBatchPtr HttpFunctionConnection::ReadDataBatch() {
 	std::string new_state_token;
 
 	while (true) {
-		// A stream that ends early or carries a malformed message ends the
-		// response (lenient HTTP bodies).
+		// A malformed or cut-short message is an error: the rest of the response
+		// is lost. A body that stops at a message boundary reads as EOS.
 		VgiBatchPtr batch;
 		try {
 			batch = reader->ReadNext();
-		} catch (const std::exception &) {
-			break;
+		} catch (const std::exception &e) {
+			throw IOException(violation, "VGI HTTP response for '%s' contains an invalid Arrow stream: %s", function_name_,
+			                  RawMessageOf(e));
 		}
 		if (!batch) {
 			break;

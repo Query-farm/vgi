@@ -38,6 +38,7 @@ struct UnaryResponseResult;
 struct StreamHeaderResult;
 
 class FunctionConnection;
+class FdOutputStream;
 
 // Inputs to AcquireAndBindConnection / AcquireConnectionForInit.
 struct FunctionConnectionParams {
@@ -421,6 +422,9 @@ private:
 	// flag ReleaseForPooling would pool a connection with an unanswered init in
 	// flight, and the next checkout would read that response as its own header.
 	bool split_reset_failed_ = false;
+
+	// The fd stream input_writer_ writes to (null for non-fd transports).
+	std::shared_ptr<FdOutputStream> fd_output_;
 
 #if VGI_SHM_TRANSPORT
 	// A worker keeps its SHM attachment for the transport session, so once a

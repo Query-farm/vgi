@@ -286,27 +286,19 @@ bool ProbeAlive(const std::string &path) {
 	}
 }
 
-// A pipe whose ends are both close-on-exec. macOS lacks pipe2(), so the flags
-// are set explicitly. Throws on failure.
+// A pipe whose ends are both close-on-exec (CreateCloexecPipe). Throws on failure.
 struct CloexecPipe {
 	int read_fd = -1;
 	int write_fd = -1;
 
 	CloexecPipe() {
 		int fds[2];
-		if (::pipe(fds) != 0) {
+		if (CreateCloexecPipe(fds) != 0) {
 			const int err = errno;
 			throw IOException(LauncherLocalInfo(err), "vgi launcher: pipe() failed: %s", std::strerror(err));
 		}
 		read_fd = fds[0];
 		write_fd = fds[1];
-		if (::fcntl(read_fd, F_SETFD, FD_CLOEXEC) != 0 || ::fcntl(write_fd, F_SETFD, FD_CLOEXEC) != 0) {
-			const int err = errno;
-			CloseRead();
-			CloseWrite();
-			throw IOException(LauncherLocalInfo(err), "vgi launcher: fcntl(FD_CLOEXEC) failed: %s",
-			                  std::strerror(err));
-		}
 	}
 	CloexecPipe(const CloexecPipe &) = delete;
 	CloexecPipe &operator=(const CloexecPipe &) = delete;
@@ -792,32 +784,24 @@ void WaitForReadinessAndDetach(pid_t worker_pid, int stdout_fd, int stderr_fd,
 		}
 		auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now);
 
-		fd_set rfds;
-		FD_ZERO(&rfds);
-		FD_SET(stdout_fd, &rfds);
-		int max_fd = stdout_fd;
-		if (startup_stderr.fd() >= 0) {
-			FD_SET(startup_stderr.fd(), &rfds);
-			max_fd = std::max(max_fd, startup_stderr.fd());
-		}
-		struct timeval tv;
-		tv.tv_sec = static_cast<time_t>(remaining.count() / 1000);
-		tv.tv_usec = static_cast<suseconds_t>((remaining.count() % 1000) * 1000);
-		int sel = ::select(max_fd + 1, &rfds, nullptr, nullptr, &tv);
+		// poll(), not select(): select() is undefined for an fd >= FD_SETSIZE. A
+		// negative fd is ignored.
+		struct pollfd ready[2] = {{stdout_fd, POLLIN, 0}, {startup_stderr.fd(), POLLIN, 0}};
+		int sel = ::poll(ready, 2, static_cast<int>(remaining.count()));
 		if (sel < 0) {
 			if (errno == EINTR) {
 				continue;
 			}
-			fail(std::string("vgi launcher: select() failed: ") + std::strerror(errno),
+			fail(std::string("vgi launcher: poll() failed: ") + std::strerror(errno),
 			     error_subtype::kTransportFailure);
 		}
 		if (sel == 0) {
 			continue;
 		}
-		if (startup_stderr.fd() >= 0 && FD_ISSET(startup_stderr.fd(), &rfds)) {
+		if (startup_stderr.fd() >= 0 && ready[1].revents != 0) {
 			startup_stderr.ReadAvailable();
 		}
-		if (!FD_ISSET(stdout_fd, &rfds)) {
+		if (ready[0].revents == 0) {
 			continue;
 		}
 		ssize_t n = ::read(stdout_fd, chunk, sizeof(chunk));
@@ -1013,6 +997,7 @@ std::string Launch(const LaunchConfig &cfg) {
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include "vgi_win_handle_list.hpp"
 
 namespace duckdb {
 namespace vgi {
@@ -1167,7 +1152,8 @@ void SpawnWorkerWin(const std::vector<std::string> &argv, const std::string &pip
 		err_h = CreateFileA("NUL", GENERIC_WRITE, FILE_SHARE_WRITE, &sa, OPEN_EXISTING, 0, nullptr);
 	}
 
-	STARTUPINFOA si {};
+	STARTUPINFOEXA six {};
+	auto &si = six.StartupInfo;
 	si.cb = sizeof(si);
 	si.dwFlags = STARTF_USESTDHANDLES;
 	si.hStdInput = nul_in;
@@ -1178,9 +1164,17 @@ void SpawnWorkerWin(const std::vector<std::string> &argv, const std::string &pip
 	std::vector<char> mutable_cmd(cmdline.begin(), cmdline.end());
 	mutable_cmd.push_back('\0');
 
+	InheritedHandleList inherited({nul_in, wr, err_h});
+	DWORD creation_flags = CREATE_NO_WINDOW;
+	if (inherited.Get()) {
+		six.lpAttributeList = inherited.Get();
+		si.cb = sizeof(six);
+		creation_flags |= EXTENDED_STARTUPINFO_PRESENT;
+	}
+
 	PROCESS_INFORMATION pi {};
 	BOOL ok = CreateProcessA(nullptr, mutable_cmd.data(), nullptr, nullptr, /*bInheritHandles=*/TRUE,
-	                         CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
+	                         creation_flags, nullptr, nullptr, &si, &pi);
 	CloseHandle(wr);
 	if (nul_in) {
 		CloseHandle(nul_in);

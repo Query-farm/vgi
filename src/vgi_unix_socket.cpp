@@ -5,6 +5,7 @@
 #if VGI_POSIX_TRANSPORT
 
 #include "vgi_unix_socket.hpp"
+#include "vgi_subprocess.hpp"
 
 #include "duckdb/common/exception.hpp"
 #include "vgi_errno_name.hpp"
@@ -15,6 +16,7 @@
 #include <cerrno>
 #include <cstring>
 #include <fcntl.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <thread>
@@ -121,7 +123,7 @@ UnixSocket UnixSocket::Connect(const std::string &path, std::chrono::millisecond
 	auto deadline = std::chrono::steady_clock::now() + connect_timeout;
 	auto backoff = std::chrono::milliseconds(1);
 	while (true) {
-		int raw_fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
+		int raw_fd = CreateCloexecSocket(AF_UNIX, SOCK_STREAM, 0);
 		if (raw_fd < 0) {
 			const int err = errno;
 			throw IOException(UnixConnectInfo(error_subtype::kLocalResource, path, err),
@@ -162,13 +164,9 @@ UnixSocket UnixSocket::Connect(const std::string &path, std::chrono::millisecond
 			if (remaining.count() < 0) {
 				remaining = std::chrono::milliseconds(0);
 			}
-			fd_set wfds;
-			FD_ZERO(&wfds);
-			FD_SET(raw_fd, &wfds);
-			struct timeval tv;
-			tv.tv_sec = static_cast<time_t>(remaining.count() / 1000);
-			tv.tv_usec = static_cast<suseconds_t>((remaining.count() % 1000) * 1000);
-			int sel = ::select(raw_fd + 1, nullptr, &wfds, nullptr, &tv);
+			// poll(), not select(): select() is undefined for an fd >= FD_SETSIZE.
+			struct pollfd writable = {raw_fd, POLLOUT, 0};
+			int sel = ::poll(&writable, 1, static_cast<int>(remaining.count()));
 			if (sel == 0) {
 				throw IOException(UnixConnectInfo(error_subtype::kConnectFailed, path, 0),
 				                  "vgi unix socket: connect to %s timed out after %lldms", path,
@@ -177,7 +175,7 @@ UnixSocket UnixSocket::Connect(const std::string &path, std::chrono::millisecond
 			if (sel < 0) {
 				const int err = errno;
 				throw IOException(UnixConnectInfo(error_subtype::kConnectFailed, path, err),
-				                  "vgi unix socket: select() failed for %s: %s", path, std::strerror(err));
+				                  "vgi unix socket: poll() failed for %s: %s", path, std::strerror(err));
 			}
 			int so_err = 0;
 			socklen_t so_err_len = sizeof(so_err);
@@ -218,7 +216,7 @@ int UnixSocket::ProbeOnce(const std::string &path) {
 	addr.sun_family = AF_UNIX;
 	std::strncpy(addr.sun_path, path.c_str(), sizeof(addr.sun_path) - 1);
 
-	int raw_fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
+	int raw_fd = CreateCloexecSocket(AF_UNIX, SOCK_STREAM, 0);
 	if (raw_fd < 0) {
 		return errno;
 	}

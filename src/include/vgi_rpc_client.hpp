@@ -136,11 +136,12 @@ RpcBatchType ClassifyBatch(const VgiBatchPtr &batch,
 // ---- Request writing ----
 
 // Write schema + 1-row params batch (with method/protocol metadata) + EOS.
-// params_batch has one field per method parameter.
+// params_batch has one field per method parameter. With a `context`, Ctrl-C ends
+// a write the worker is not accepting (InterruptException).
 void WriteRpcRequest(int fd, const std::string &method_name,
                      const VgiBatchPtr &params_batch,
                      const VgiMetadataPtr &extra_metadata = nullptr,
-                     const VgiProtocolId &protocol = VGI_MAIN_PROTOCOL);
+                     const VgiProtocolId &protocol = VGI_MAIN_PROTOCOL, ClientContext *context = nullptr);
 
 // Stream form for transports without an fd (native Iroh QUIC); identical bytes.
 void WriteRpcRequest(const std::shared_ptr<VgiOutputStream> &sink,
@@ -151,7 +152,7 @@ void WriteRpcRequest(const std::shared_ptr<VgiOutputStream> &sink,
 
 // Parameterless request: zero-field schema, 1-row batch.
 void WriteEmptyRpcRequest(int fd, const std::string &method_name,
-                          const VgiProtocolId &protocol = VGI_MAIN_PROTOCOL);
+                          const VgiProtocolId &protocol = VGI_MAIN_PROTOCOL, ClientContext *context = nullptr);
 
 // ---- Response reading ----
 

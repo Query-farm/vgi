@@ -1,5 +1,6 @@
 // © Copyright 2025, 2026 Query Farm LLC - https://query.farm
 #include "vgi_container_runtime.hpp"
+#include "vgi_subprocess.hpp"
 #include "vgi_database_worker.hpp"
 
 #include <algorithm>
@@ -954,7 +955,7 @@ int TcpConnect(const std::string &host, int port, int timeout_ms, std::string *e
 			continue;
 		}
 		attempted++;
-		int fd = ::socket(address->ai_family, address->ai_socktype, address->ai_protocol);
+		int fd = CreateCloexecSocket(address->ai_family, address->ai_socktype, address->ai_protocol);
 		if (fd < 0) {
 			last_error = errno;
 			continue;

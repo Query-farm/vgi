@@ -314,12 +314,14 @@ bool NegotiateWorkerShmCapability(int in_fd, int out_fd, const std::string &work
 		// Zero-field, 1-row params batch (empty kwargs); capabilities ride as metadata.
 		auto empty_params = VgiBatch::FromColumns(VgiSchema::Empty(), 1, {});
 		auto client_caps = VgiMetadata::Make({{TRANSPORT_CAP_SHM_KEY, "true"}});
-		WriteRpcRequest(in_fd, TRANSPORT_OPTIONS_METHOD, empty_params, client_caps);
+		WriteRpcRequest(in_fd, TRANSPORT_OPTIONS_METHOD, empty_params, client_caps, VGI_MAIN_PROTOCOL, &context);
 		auto resp = ReadUnaryResponse(out_fd, &context, worker_path, pid);
 		if (resp.metadata) {
 			auto v = resp.metadata->Get(TRANSPORT_CAP_SHM_KEY);
 			capable = v && *v == "true";
 		}
+	} catch (const InterruptException &) {
+		throw; // says nothing about the worker: do not cache it
 	} catch (const std::exception &e) {
 		capable = false; // old worker / unknown method / transport error → inline
 		if (std::getenv("VGI_RPC_SHM_DEBUG")) {
@@ -561,13 +563,20 @@ std::shared_ptr<VgiOutputStream> FunctionConnection::TransportOutput() {
 	if (!proc_) {
 		throw InternalException("VGI byte transport is not connected");
 	}
-	return std::make_shared<FdOutputStream>(proc_->GetStdinFd());
+	fd_output_ = std::make_shared<FdOutputStream>(proc_->GetStdinFd(), &context_);
+	return fd_output_;
 }
 
 void FunctionConnection::WriteTransportRpc(
     const std::string &method, const VgiBatchPtr &params,
     const VgiMetadataPtr &metadata) {
-	WriteRpcRequest(TransportOutput(), method, params, metadata);
+	try {
+		WriteRpcRequest(TransportOutput(), method, params, metadata);
+	} catch (const InterruptException &) {
+		// Part of a request may be in the pipe: never pool this worker.
+		split_reset_failed_ = true;
+		throw;
+	}
 }
 
 UnaryResponseResult FunctionConnection::ReadTransportUnary() {
@@ -825,6 +834,9 @@ InitResult FunctionConnection::PerformInit(const BindResult &bind_result, const 
 		auto sink = TransportOutput();
 		try {
 			input_writer_ = VgiIpcWriter::Open(sink, tick_schema_);
+		} catch (const InterruptException &) {
+			split_reset_failed_ = true;
+			throw;
 		} catch (const std::exception &e) {
 			ThrowFunctionIOException(FunctionInfo(function_name_, function_type_, nullptr), "Failed to create tick writer: %s", worker_path_, TransportPid(), GetExecutionIdHex(),
 			                    StreamErrorText(e));
@@ -843,6 +855,9 @@ InitResult FunctionConnection::PerformInit(const BindResult &bind_result, const 
 		}
 		try {
 			input_writer_->Write(*tick_batch, &first_tick_metadata);
+		} catch (const InterruptException &) {
+			split_reset_failed_ = true;
+			throw;
 		} catch (const std::exception &e) {
 			ThrowFunctionIOException(FunctionInfo(function_name_, function_type_, nullptr), "Failed to write initial tick batch: %s", worker_path_, TransportPid(),
 			                    GetExecutionIdHex(), StreamErrorText(e));
@@ -866,6 +881,9 @@ InitResult FunctionConnection::PerformInit(const BindResult &bind_result, const 
 		auto sink = TransportOutput();
 		try {
 			input_writer_ = VgiIpcWriter::Open(sink, input_schema_);
+		} catch (const InterruptException &) {
+			split_reset_failed_ = true;
+			throw;
 		} catch (const std::exception &e) {
 			ThrowFunctionIOException(FunctionInfo(function_name_, function_type_, nullptr), "Failed to create input writer: %s", worker_path_, TransportPid(), GetExecutionIdHex(),
 			                    StreamErrorText(e));
@@ -907,6 +925,9 @@ void FunctionConnection::PerformFinalizeInit(const BindResult &bind_result) {
 	if (input_writer_ && !input_writer_closed_) {
 		try {
 			input_writer_->Close();
+		} catch (const InterruptException &) {
+			split_reset_failed_ = true;
+			throw;
 		} catch (const std::exception &e) {
 			ThrowFunctionIOException(FunctionInfo(function_name_, function_type_, nullptr), "Failed to close input writer for finalize: %s", worker_path_,
 			                    TransportPid(), GetExecutionIdHex(), StreamErrorText(e));
@@ -995,6 +1016,9 @@ void FunctionConnection::ResetForNextSplit() {
 	if (input_writer_ && !input_writer_closed_) {
 		try {
 			input_writer_->Close();
+		} catch (const InterruptException &) {
+			split_reset_failed_ = true;
+			throw;
 		} catch (const std::exception &e) {
 			// Unknown stream state: must not be pooled (see split_reset_failed_).
 			split_reset_failed_ = true;
@@ -1094,6 +1118,9 @@ VgiBatchPtr FunctionConnection::ReadDataBatch() {
 
 		try {
 			input_writer_->Write(tick_batch, &tick_metadata);
+		} catch (const InterruptException &) {
+			split_reset_failed_ = true;
+			throw;
 		} catch (const std::exception &) {
 			// EPIPE when the worker already finished (e.g. finalize with no
 			// output): not an error; the next read returns EOS.
@@ -1125,11 +1152,11 @@ VgiBatchPtr FunctionConnection::ReadDataBatch() {
 				ThrowFunctionIOException(FunctionInfo(function_name_, function_type_, nullptr), "Iroh data stream ended before the Arrow EOS marker: %s", worker_path_,
 				                    TransportPid(), GetExecutionIdHex(), error_text);
 			}
-			// A clean EOS surfaces below as a null batch; an invalid stream here
-			// means the bytes were cut short, usually because the worker died
-			// before writing EOS. Some workers end by closing stdout without EOS
-			// after a clean exit, so this is an error only when the worker is
-			// known to have been signalled or to have exited non-zero.
+			// EOS, and stdout closed at a message boundary without it, surface
+			// below as a null batch. An invalid stream here means bytes that are
+			// not Arrow IPC (a library printing to stdout) or a message cut short,
+			// usually by the worker dying: rows are missing either way. Say so
+			// when the worker is known to have died.
 			if (IsIpcStreamInvalid(e)) {
 				int exit_status = 0;
 				if (proc_ && proc_->TryWait(&exit_status)) {
@@ -1144,9 +1171,6 @@ VgiBatchPtr FunctionConnection::ReadDataBatch() {
 						    error_text);
 					}
 				}
-				// Clean exit or still running: treat as EOS.
-				data_finished_ = true;
-				return nullptr;
 			}
 			ThrowFunctionIOException(FunctionInfo(function_name_, function_type_, nullptr), "Failed to read data batch: %s", worker_path_, proc_ ? proc_->GetPid() : -1,
 			                    GetExecutionIdHex(), error_text);
@@ -1382,6 +1406,9 @@ void FunctionConnection::OpenInputWriter() {
 	auto sink = TransportOutput();
 	try {
 		input_writer_ = VgiIpcWriter::Open(sink, input_schema_);
+	} catch (const InterruptException &) {
+		split_reset_failed_ = true;
+		throw;
 	} catch (const std::exception &e) {
 		ThrowFunctionIOException(FunctionInfo(function_name_, function_type_, nullptr), "Failed to create input stream writer: %s", worker_path_, proc_ ? proc_->GetPid() : -1,
 		                    GetExecutionIdHex(), StreamErrorText(e));
@@ -1411,6 +1438,9 @@ void FunctionConnection::WriteContinuationTick() {
 	try {
 		auto metadata = ContinuationTickMetadata();
 		input_writer_->Write(*tick, metadata.get());
+	} catch (const InterruptException &) {
+		split_reset_failed_ = true;
+		throw;
 	} catch (const std::exception &e) {
 		ThrowFunctionIOException(FunctionInfo(function_name_, function_type_, nullptr), "Failed to write continuation tick: %s", worker_path_, proc_ ? proc_->GetPid() : -1,
 		                          GetExecutionIdHex(), RawMessageOf(e));
@@ -1462,6 +1492,9 @@ void FunctionConnection::WriteInputBatch(const VgiBatchPtr &batch) {
 
 	try {
 		input_writer_->Write(*to_write, write_meta ? write_meta.get() : &NoMetadata());
+	} catch (const InterruptException &) {
+		split_reset_failed_ = true;
+		throw;
 	} catch (const std::exception &e) {
 		ThrowFunctionIOException(FunctionInfo(function_name_, function_type_, nullptr), "Failed to write input batch: %s", worker_path_, proc_ ? proc_->GetPid() : -1,
 		                    GetExecutionIdHex(), StreamErrorText(e));
@@ -1498,7 +1531,12 @@ void FunctionConnection::CancelStream(const std::vector<uint8_t> &state_token, C
 	}
 	const auto &cancel_batch = EmptyTick();
 	const VgiMetadata metadata {{std::string(generated::VGI_RPC_CANCEL_KEY), "1"}};
-	// Best-effort; the worker learns of teardown via pipe close anyway.
+	// Best-effort; the worker learns of teardown via pipe close anyway. This may
+	// run off-thread after the query's context is gone, so the write must neither
+	// look at that context nor wait for a worker that is not reading.
+	if (fd_output_) {
+		fd_output_->DetachForTeardown();
+	}
 	try {
 		input_writer_->Write(*cancel_batch, &metadata);
 	} catch (const std::exception &) {
@@ -1516,6 +1554,9 @@ void FunctionConnection::CloseInputWriter() {
 
 	try {
 		input_writer_->Close();
+	} catch (const InterruptException &) {
+		split_reset_failed_ = true;
+		throw;
 	} catch (const std::exception &e) {
 		ThrowFunctionIOException(FunctionInfo(function_name_, function_type_, nullptr), "Failed to close input stream: %s", worker_path_, proc_ ? proc_->GetPid() : -1,
 		                    GetExecutionIdHex(), StreamErrorText(e));

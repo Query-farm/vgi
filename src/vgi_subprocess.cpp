@@ -8,12 +8,14 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <thread>
 #include <vector>
 
 #if VGI_POSIX_TRANSPORT
 #include <fcntl.h>
 #include <poll.h>
+#include <sys/socket.h>
 #elif defined(_WIN32)
 #include <fcntl.h> // _O_BINARY / _O_RDONLY / _O_WRONLY
 #include <io.h>     // _open_osfhandle, _get_osfhandle, _read, _write, _close
@@ -28,6 +30,7 @@
 #pragma comment(lib, "ws2_32")
 #include <windows.h>
 #include "duckdb/common/windows_util.hpp"
+#include "vgi_win_handle_list.hpp"
 #endif
 
 #include "duckdb/common/exception.hpp"
@@ -59,7 +62,52 @@ void ResetChildSignalDispositions() {
 	(void)::sigprocmask(SIG_SETMASK, &empty, nullptr);
 }
 
+#if defined(__linux__)
+int CreateCloexecPipe(int fds[2]) {
+	return ::pipe2(fds, O_CLOEXEC);
+}
+
+int CreateCloexecSocket(int family, int type, int protocol) {
+	return ::socket(family, type | SOCK_CLOEXEC, protocol);
+}
+#else
+// No atomic form here, so no fork may happen between creating and flagging. Leaked:
+// background threads may fork during static destruction.
+static std::mutex &ForkMutex() {
+	static auto *mutex = new std::mutex();
+	return *mutex;
+}
+
+int CreateCloexecPipe(int fds[2]) {
+	std::lock_guard<std::mutex> lock(ForkMutex());
+	if (::pipe(fds) != 0) {
+		return -1;
+	}
+	if (::fcntl(fds[0], F_SETFD, FD_CLOEXEC) != 0 || ::fcntl(fds[1], F_SETFD, FD_CLOEXEC) != 0) {
+		const int saved = errno;
+		::close(fds[0]);
+		::close(fds[1]);
+		errno = saved;
+		return -1;
+	}
+	return 0;
+}
+
+int CreateCloexecSocket(int family, int type, int protocol) {
+	std::lock_guard<std::mutex> lock(ForkMutex());
+	const int fd = ::socket(family, type, protocol);
+	if (fd >= 0) {
+		(void)::fcntl(fd, F_SETFD, FD_CLOEXEC);
+	}
+	return fd;
+}
+#endif
+
 ScopedForkSignalBlock::ScopedForkSignalBlock() {
+#if !defined(__linux__)
+	ForkMutex().lock();
+	locked_ = true;
+#endif
 	sigset_t all;
 	sigfillset(&all);
 	// SIGKILL/SIGSTOP are silently unblockable (neither runs a handler).
@@ -69,6 +117,12 @@ ScopedForkSignalBlock::ScopedForkSignalBlock() {
 }
 
 void ScopedForkSignalBlock::Restore() noexcept {
+#if !defined(__linux__)
+	if (locked_) {
+		ForkMutex().unlock();
+		locked_ = false;
+	}
+#endif
 	if (active_) {
 		(void)::pthread_sigmask(SIG_SETMASK, &saved_, nullptr);
 		active_ = false;
@@ -81,26 +135,17 @@ ScopedForkSignalBlock::~ScopedForkSignalBlock() {
 
 Pipe::Pipe() {
 	int fds[2];
-	if (pipe(fds) != 0) {
-		const int err = errno;
-		throw IOException(ErrorInfo(error_subtype::kLocalResource).Set(error_key::kErrno, ErrnoName(err)),
-		                  "Failed to create pipe");
-	}
-	read_fd = fds[0];
-	write_fd = fds[1];
 	// Close-on-exec, or later-spawned workers inherit earlier workers' stdin
 	// write ends; if DuckDB then dies, no orphaned worker ever sees stdin EOF
 	// and they live forever. dup2() onto fds 0-2 clears the flag, so the
-	// worker's own stdio survives exec. (macOS lacks pipe2().)
-	if (::fcntl(read_fd, F_SETFD, FD_CLOEXEC) != 0 || ::fcntl(write_fd, F_SETFD, FD_CLOEXEC) != 0) {
-		int saved = errno;
-		::close(read_fd);
-		::close(write_fd);
-		read_fd = -1;
-		write_fd = -1;
-		throw IOException(ErrorInfo(error_subtype::kLocalResource).Set(error_key::kErrno, ErrnoName(saved)),
-		                  "Failed to set FD_CLOEXEC on pipe: %s", std::strerror(saved));
+	// worker's own stdio survives exec.
+	if (CreateCloexecPipe(fds) != 0) {
+		const int err = errno;
+		throw IOException(ErrorInfo(error_subtype::kLocalResource).Set(error_key::kErrno, ErrnoName(err)),
+		                  "Failed to create pipe: %s", std::strerror(err));
 	}
+	read_fd = fds[0];
+	write_fd = fds[1];
 }
 
 Pipe::~Pipe() {
@@ -385,32 +430,38 @@ Pipe::Pipe() {
 Pipe::~Pipe() {
 }
 
-// Create the worker's stdout pipe as an OVERLAPPED named pipe so the parent
-// (engine) read end supports async ReadFile -- letting FdInputStream block at
-// 0% CPU and wake instantly on data instead of busy-polling an anonymous pipe.
-// parent_read: overlapped, not inheritable. child_write: synchronous,
-// inheritable (becomes the child's stdout). The MyCreatePipeEx pattern.
-static BOOL CreateOverlappedStdoutPipe(HANDLE *parent_read, HANDLE *child_write, DWORD bufsize) {
+// Create a data pipe whose parent end is OVERLAPPED, which an anonymous pipe's
+// cannot be: FdInputStream / FdOutputStream then block at 0% CPU, wake at once, and
+// can be cancelled. The MyCreatePipeEx pattern.
+// parent_end: overlapped, not inheritable. child_end: synchronous, inheritable
+// (becomes the child's stdin or stdout).
+static BOOL CreateOverlappedPipe(bool child_reads, HANDLE *parent_end, HANDLE *child_end, DWORD bufsize) {
 	static volatile LONG serial = 0;
 	char name[80];
 	_snprintf_s(name, sizeof(name), _TRUNCATE, "\\\\.\\pipe\\vgi-data-%lu-%lu",
 	            (unsigned long)::GetCurrentProcessId(), (unsigned long)::InterlockedIncrement(&serial));
-	HANDLE rd = ::CreateNamedPipeA(
-	    name, PIPE_ACCESS_INBOUND | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
+	HANDLE parent = ::CreateNamedPipeA(
+	    name,
+	    (child_reads ? PIPE_ACCESS_OUTBOUND : PIPE_ACCESS_INBOUND) | FILE_FLAG_OVERLAPPED |
+	        FILE_FLAG_FIRST_PIPE_INSTANCE,
 	    PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT, 1, bufsize, bufsize, 0, nullptr);
-	if (rd == INVALID_HANDLE_VALUE) {
+	if (parent == INVALID_HANDLE_VALUE) {
 		return FALSE;
 	}
 	SECURITY_ATTRIBUTES sa = {};
 	sa.nLength = sizeof(sa);
 	sa.bInheritHandle = TRUE;
-	HANDLE wr = ::CreateFileA(name, GENERIC_WRITE, 0, &sa, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-	if (wr == INVALID_HANDLE_VALUE) {
-		::CloseHandle(rd);
+	// FILE_WRITE_ATTRIBUTES: some runtimes (libuv) set the pipe mode of their stdin.
+	const DWORD access = child_reads ? GENERIC_READ | FILE_WRITE_ATTRIBUTES : GENERIC_WRITE;
+	HANDLE child = ::CreateFileA(name, access, 0, &sa, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+	if (child == INVALID_HANDLE_VALUE) {
+		const DWORD error = ::GetLastError();
+		::CloseHandle(parent);
+		::SetLastError(error);
 		return FALSE;
 	}
-	*parent_read = rd;
-	*child_write = wr;
+	*parent_end = parent;
+	*child_end = child;
 	return TRUE;
 }
 void Pipe::CloseRead() {
@@ -463,14 +514,12 @@ SubProcess::SubProcess(const std::string &command, bool stderr_passthrough, bool
 	// batches while bounding nonpaged pool across pooled workers (advisory).
 	// stderr keeps the default.
 	constexpr DWORD kDataPipeBufferBytes = 1u << 18; // 256 KiB
-	if (!CreatePipe(&child_stdin_rd, &parent_stdin_wr, &sa, kDataPipeBufferBytes)) {
-		throw fail("CreatePipe(stdin)");
+	if (!CreateOverlappedPipe(true, &parent_stdin_wr, &child_stdin_rd, kDataPipeBufferBytes)) {
+		throw fail("CreateOverlappedPipe(stdin)");
 	}
-	SetHandleInformation(parent_stdin_wr, HANDLE_FLAG_INHERIT, 0); // parent end not inherited
-	if (!CreateOverlappedStdoutPipe(&parent_stdout_rd, &child_stdout_wr, kDataPipeBufferBytes)) {
-		throw fail("CreateOverlappedStdoutPipe");
+	if (!CreateOverlappedPipe(false, &parent_stdout_rd, &child_stdout_wr, kDataPipeBufferBytes)) {
+		throw fail("CreateOverlappedPipe(stdout)");
 	}
-	// parent_stdout_rd is FILE_FLAG_OVERLAPPED + not inheritable; child_stdout_wr inheritable.
 	if (!stderr_passthrough) {
 		if (!CreatePipe(&parent_stderr_rd, &child_stderr_wr, &sa, 0)) {
 			throw fail("CreatePipe(stderr)");
@@ -478,7 +527,8 @@ SubProcess::SubProcess(const std::string &command, bool stderr_passthrough, bool
 		SetHandleInformation(parent_stderr_rd, HANDLE_FLAG_INHERIT, 0);
 	}
 
-	STARTUPINFOW si {};
+	STARTUPINFOEXW six {};
+	auto &si = six.StartupInfo;
 	si.cb = sizeof(si);
 	si.dwFlags = STARTF_USESTDHANDLES;
 	si.hStdInput = child_stdin_rd;
@@ -493,10 +543,18 @@ SubProcess::SubProcess(const std::string &command, bool stderr_passthrough, bool
 	mutable_cmd.push_back(L'\0');
 	auto wide_application = direct_executable ? WindowsUtil::UTF8ToUnicode(command.c_str()) : std::wstring();
 
+	InheritedHandleList inherited({si.hStdInput, si.hStdOutput, si.hStdError});
+	DWORD creation_flags = 0;
+	if (inherited.Get()) {
+		six.lpAttributeList = inherited.Get();
+		si.cb = sizeof(six);
+		creation_flags |= EXTENDED_STARTUPINFO_PRESENT;
+	}
+
 	PROCESS_INFORMATION pi {};
 	BOOL ok = CreateProcessW(direct_executable ? wide_application.c_str() : nullptr, mutable_cmd.data(), nullptr, nullptr,
 	                         /*bInheritHandles=*/TRUE,
-	                         0, nullptr, nullptr, &si, &pi);
+	                         creation_flags, nullptr, nullptr, &si, &pi);
 
 	// The child's ends are now owned by the child; close our copies regardless.
 	CloseHandle(child_stdin_rd);

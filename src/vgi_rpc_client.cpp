@@ -293,6 +293,8 @@ void WriteRpcRequest(const std::shared_ptr<VgiOutputStream> &sink,
 	std::unique_ptr<VgiIpcWriter> writer;
 	try {
 		writer = VgiIpcWriter::Open(sink, params_batch->schema());
+	} catch (const InterruptException &) {
+		throw;
 	} catch (const std::exception &e) {
 		throw IOException("Failed to create RPC request writer: " + ErrorData(e).RawMessage());
 	}
@@ -316,12 +318,16 @@ void WriteRpcRequest(const std::shared_ptr<VgiOutputStream> &sink,
 
 	try {
 		writer->Write(*encoded, &metadata);
+	} catch (const InterruptException &) {
+		throw;
 	} catch (const std::exception &e) {
 		throw IOException("Failed to write RPC request batch: " + ErrorData(e).RawMessage());
 	}
 
 	try {
 		writer->Close();
+	} catch (const InterruptException &) {
+		throw;
 	} catch (const std::exception &e) {
 		throw IOException("Failed to close RPC request stream: " + ErrorData(e).RawMessage());
 	}
@@ -330,14 +336,15 @@ void WriteRpcRequest(const std::shared_ptr<VgiOutputStream> &sink,
 void WriteRpcRequest(int fd, const std::string &method_name,
                      const VgiBatchPtr &params_batch,
                      const VgiMetadataPtr &extra_metadata,
-                     const VgiProtocolId &protocol) {
-	WriteRpcRequest(std::make_shared<FdOutputStream>(fd), method_name, params_batch, extra_metadata, protocol);
+                     const VgiProtocolId &protocol, ClientContext *context) {
+	WriteRpcRequest(std::make_shared<FdOutputStream>(fd, context), method_name, params_batch, extra_metadata, protocol);
 }
 
-void WriteEmptyRpcRequest(int fd, const std::string &method_name, const VgiProtocolId &protocol) {
+void WriteEmptyRpcRequest(int fd, const std::string &method_name, const VgiProtocolId &protocol,
+                          ClientContext *context) {
 	auto batch = VgiBatch::FromColumns(VgiSchema::Empty(), 1, {});
 
-	WriteRpcRequest(fd, method_name, batch, /*extra_metadata=*/nullptr, protocol);
+	WriteRpcRequest(fd, method_name, batch, /*extra_metadata=*/nullptr, protocol, context);
 }
 
 static UnaryResponseResult ReadUnaryResponseImpl(

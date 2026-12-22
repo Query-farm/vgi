@@ -102,9 +102,10 @@ UnaryResponseResult AttemptUnaryRpc(const UnaryRpcOptions &opts, const std::stri
 	UnaryResponseResult response;
 	try {
 		if (params) {
-			WriteRpcRequest(proc->GetStdinFd(), method_name, params, /*extra_metadata=*/nullptr, opts.protocol);
+			WriteRpcRequest(proc->GetStdinFd(), method_name, params, /*extra_metadata=*/nullptr, opts.protocol,
+			                &opts.context);
 		} else {
-			WriteEmptyRpcRequest(proc->GetStdinFd(), method_name, opts.protocol);
+			WriteEmptyRpcRequest(proc->GetStdinFd(), method_name, opts.protocol, &opts.context);
 		}
 		// HandleBatchLogMessage would otherwise call VGI_LOG from this thread.
 		auto *log_ctx = opts.enable_logging ? &opts.context : nullptr;
@@ -273,9 +274,10 @@ UnaryResponseResult InvokeUnaryRpcOnTransport(const UnaryRpcOptions &opts, const
 				auto worker = ConnectSharedContainer(ep);
 				request_dispatched = true;
 				if (params) {
-					WriteRpcRequest(worker->GetStdinFd(), method_name, params, /*extra_metadata=*/nullptr, opts.protocol);
+					WriteRpcRequest(worker->GetStdinFd(), method_name, params, /*extra_metadata=*/nullptr, opts.protocol,
+			                &opts.context);
 				} else {
-					WriteEmptyRpcRequest(worker->GetStdinFd(), method_name, opts.protocol);
+					WriteEmptyRpcRequest(worker->GetStdinFd(), method_name, opts.protocol, &opts.context);
 				}
 				auto *log_ctx = opts.enable_logging ? &opts.context : nullptr;
 				return ReadUnaryResponse(worker->GetStdoutFd(), log_ctx, opts.worker_path, /*pid=*/-1);
@@ -318,9 +320,10 @@ UnaryResponseResult InvokeUnaryRpcOnTransport(const UnaryRpcOptions &opts, const
 		}
 		UnixSocketWorker worker(fd);
 		if (params) {
-			WriteRpcRequest(worker.GetStdinFd(), method_name, params, /*extra_metadata=*/nullptr, opts.protocol);
+			WriteRpcRequest(worker.GetStdinFd(), method_name, params, /*extra_metadata=*/nullptr, opts.protocol,
+			                &opts.context);
 		} else {
-			WriteEmptyRpcRequest(worker.GetStdinFd(), method_name, opts.protocol);
+			WriteEmptyRpcRequest(worker.GetStdinFd(), method_name, opts.protocol, &opts.context);
 		}
 		auto *log_ctx = opts.enable_logging ? &opts.context : nullptr;
 		return ReadUnaryResponse(worker.GetStdoutFd(), log_ctx, opts.worker_path, /*pid=*/-1);
@@ -341,9 +344,10 @@ UnaryResponseResult InvokeUnaryRpcOnTransport(const UnaryRpcOptions &opts, const
 		}
 		NamedPipeWorker worker(fd);
 		if (params) {
-			WriteRpcRequest(worker.GetStdinFd(), method_name, params, /*extra_metadata=*/nullptr, opts.protocol);
+			WriteRpcRequest(worker.GetStdinFd(), method_name, params, /*extra_metadata=*/nullptr, opts.protocol,
+			                &opts.context);
 		} else {
-			WriteEmptyRpcRequest(worker.GetStdinFd(), method_name, opts.protocol);
+			WriteEmptyRpcRequest(worker.GetStdinFd(), method_name, opts.protocol, &opts.context);
 		}
 		auto *log_ctx = opts.enable_logging ? &opts.context : nullptr;
 		return ReadUnaryResponse(worker.GetStdoutFd(), log_ctx, opts.worker_path, /*pid=*/-1);
@@ -367,9 +371,10 @@ UnaryResponseResult InvokeUnaryRpcOnTransport(const UnaryRpcOptions &opts, const
 		auto sock = ResolveAndConnect(opts.worker_path, std::chrono::seconds(10), overrides);
 		UnixSocketWorker worker(sock.Release());
 		if (params) {
-			WriteRpcRequest(worker.GetStdinFd(), method_name, params, /*extra_metadata=*/nullptr, opts.protocol);
+			WriteRpcRequest(worker.GetStdinFd(), method_name, params, /*extra_metadata=*/nullptr, opts.protocol,
+			                &opts.context);
 		} else {
-			WriteEmptyRpcRequest(worker.GetStdinFd(), method_name, opts.protocol);
+			WriteEmptyRpcRequest(worker.GetStdinFd(), method_name, opts.protocol, &opts.context);
 		}
 		auto *log_ctx = opts.enable_logging ? &opts.context : nullptr;
 		return ReadUnaryResponse(worker.GetStdoutFd(), log_ctx, opts.worker_path, /*pid=*/-1);
@@ -392,9 +397,10 @@ UnaryResponseResult InvokeUnaryRpcOnTransport(const UnaryRpcOptions &opts, const
 		}
 		NamedPipeWorker worker(NamedPipeConnect(pipe_name, std::chrono::seconds(10)));
 		if (params) {
-			WriteRpcRequest(worker.GetStdinFd(), method_name, params, /*extra_metadata=*/nullptr, opts.protocol);
+			WriteRpcRequest(worker.GetStdinFd(), method_name, params, /*extra_metadata=*/nullptr, opts.protocol,
+			                &opts.context);
 		} else {
-			WriteEmptyRpcRequest(worker.GetStdinFd(), method_name, opts.protocol);
+			WriteEmptyRpcRequest(worker.GetStdinFd(), method_name, opts.protocol, &opts.context);
 		}
 		auto *log_ctx = opts.enable_logging ? &opts.context : nullptr;
 		return ReadUnaryResponse(worker.GetStdoutFd(), log_ctx, opts.worker_path, /*pid=*/-1);

@@ -11,7 +11,10 @@
 #include "nanoarrow/nanoarrow.h"
 
 #if VGI_POSIX_TRANSPORT
-#include <sys/select.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #elif defined(_WIN32)
 #include <io.h> // _read, _write
@@ -167,6 +170,7 @@ int64_t FdInputStream::Read(int64_t nbytes, void *out) {
 						YieldProcessor();
 					}
 					bool cancelled = false;
+					bool wait_failed = false;
 					while (!completed) {
 						DWORD w = ::WaitForSingleObject(read_event_, 250);
 						if (w == WAIT_OBJECT_0) {
@@ -181,10 +185,18 @@ int64_t FdInputStream::Read(int64_t nbytes, void *out) {
 							continue;
 						}
 						::CancelIoEx(h, &ov); // wait failed
+						wait_failed = true;
 						break;
 					}
+					if (cancelled || wait_failed) {
+						// CancelIoEx only asks. Until the read has really ended the kernel
+						// may still write to `ov` and to the caller's buffer, both of which
+						// the throw below releases.
+						::GetOverlappedResult(h, &ov, &got, TRUE);
+					}
 					if (cancelled) {
-						throw IOException("VGI operation interrupted (query cancelled)");
+						// Not an IOException: those are retried on a fresh worker.
+						throw InterruptException();
 					}
 					if (::GetOverlappedResult(h, &ov, &got, FALSE)) {
 						bytes_read = static_cast<int>(got);
@@ -226,7 +238,30 @@ int64_t FdInputStream::Read(int64_t nbytes, void *out) {
 	return total_bytes_read;
 }
 
-FdOutputStream::FdOutputStream(int fd) : fd_(fd), position_(0), is_open_(true) {
+FdOutputStream::FdOutputStream(int fd, ClientContext *context)
+    : fd_(fd), position_(0), is_open_(true), context_(context) {
+#if VGI_POSIX_TRANSPORT
+	struct stat st;
+	is_socket_ = ::fstat(fd, &st) == 0 && S_ISSOCK(st.st_mode);
+	if (!is_socket_) {
+		// The flag belongs to our end of the pipe only. A socket's fd is also read
+		// from, so it uses MSG_DONTWAIT per call instead.
+		const int flags = ::fcntl(fd, F_GETFL, 0);
+		if (flags >= 0 && !(flags & O_NONBLOCK)) {
+			::fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+		}
+	}
+#elif defined(_WIN32)
+	write_event_ = ::CreateEvent(nullptr, TRUE, FALSE, nullptr);
+#endif
+}
+
+FdOutputStream::~FdOutputStream() {
+#if defined(_WIN32)
+	if (write_event_) {
+		::CloseHandle(write_event_);
+	}
+#endif
 }
 
 void FdOutputStream::Close() {
@@ -246,72 +281,90 @@ void FdOutputStream::Write(const void *data, int64_t nbytes) {
 	int64_t total_written = 0;
 
 #if VGI_POSIX_TRANSPORT
-	// An unresponsive worker that fills its pipe buffer would otherwise block
-	// write() forever; 60s is well above any healthy write time.
-	constexpr int kWriteTimeoutSeconds = 60;
-	const auto deadline =
-	    std::chrono::steady_clock::now() + std::chrono::seconds(kWriteTimeoutSeconds);
-
+	// No deadline: a worker may legitimately accept nothing for a long time while
+	// it computes. The wait ends when the worker dies (EPIPE / ECONNRESET) or the
+	// query is cancelled. The fd must not block: write() of more than the buffer's
+	// free space would otherwise sleep in the kernel, out of Ctrl-C's reach.
 	while (total_written < nbytes) {
-		// Wait for writability before each write so a hung worker yields a
-		// clean IOException at the deadline.
-		fd_set write_fds;
-		FD_ZERO(&write_fds);
-		FD_SET(fd_, &write_fds);
-
-		auto remaining = std::chrono::duration_cast<std::chrono::microseconds>(
-		    deadline - std::chrono::steady_clock::now());
-		if (remaining.count() <= 0) {
-			throw IOException("Write to worker timed out after " + std::to_string(kWriteTimeoutSeconds) +
-			                  "s (worker unresponsive); " + std::to_string(total_written) + " of " +
-			                  std::to_string(nbytes) + " bytes written");
-		}
-		struct timeval tv;
-		tv.tv_sec = remaining.count() / 1000000;
-		tv.tv_usec = remaining.count() % 1000000;
-
-		int sel = select(fd_ + 1, nullptr, &write_fds, nullptr, &tv);
-		if (sel < 0) {
-			if (errno == EINTR) {
-				continue;
-			}
-			throw IOException(std::string("select() error during write: ") + strerror(errno));
-		}
-		if (sel == 0) {
-			throw IOException("Write to worker timed out after " + std::to_string(kWriteTimeoutSeconds) +
-			                  "s (worker unresponsive); " + std::to_string(total_written) + " of " +
-			                  std::to_string(nbytes) + " bytes written");
-		}
-
 		// Clamped per-syscall count; see kMaxIoChunkBytes.
-		const int64_t chunk = std::min<int64_t>(nbytes - total_written, kMaxIoChunkBytes);
-		ssize_t written = write(fd_, bytes + total_written, static_cast<size_t>(chunk));
-		if (written < 0) {
-			if (errno == EINTR) {
-				continue;
-			}
-			if (errno == EPIPE) {
-				throw IOException("Broken pipe writing to worker");
-			}
+		const auto chunk = static_cast<size_t>(std::min<int64_t>(nbytes - total_written, kMaxIoChunkBytes));
+		ssize_t written = is_socket_ ? ::send(fd_, bytes + total_written, chunk, MSG_DONTWAIT)
+		                             : ::write(fd_, bytes + total_written, chunk);
+		if (written >= 0) {
+			total_written += written;
+			continue;
+		}
+		if (errno == EINTR) {
+			continue;
+		}
+		if (errno == EPIPE) {
+			throw IOException("Broken pipe writing to worker");
+		}
+		if (errno != EAGAIN && errno != EWOULDBLOCK) {
 			throw IOException(std::string("Write error: ") + strerror(errno));
 		}
-		total_written += written;
+		if (never_wait_) {
+			throw IOException("Worker is not reading its input");
+		}
+		// Only once blocked: a small request (a rollback) still goes out after a
+		// cancel, and RpcInterrupted() is false throughout a CleanupRpcScope.
+		if (RpcInterrupted(context_)) {
+			throw InterruptException();
+		}
+		// poll(), not select(): select() is undefined for an fd >= FD_SETSIZE.
+		struct pollfd writable = {fd_, POLLOUT, 0};
+		if (::poll(&writable, 1, 100) < 0 && errno != EINTR) {
+			throw IOException(std::string("poll() error during write: ") + strerror(errno));
+		}
 	}
-#else // _WIN32: anonymous pipes are not selectable, so no select() pre-gate; a
-      // blocking _write loop suffices for the lockstep RPC. (A hung-worker write
-      // timeout would need overlapped I/O — deferred; the read side is bounded.)
+#else // _WIN32
+	// The same contract. An overlapped write does not complete until the worker has
+	// taken what the pipe cannot hold. (On a handle opened without
+	// FILE_FLAG_OVERLAPPED, i.e. a socket, it completes synchronously.)
+	HANDLE h = reinterpret_cast<HANDLE>(_get_osfhandle(fd_));
 	while (total_written < nbytes) {
 		// Clamped per-syscall count; see kMaxIoChunkBytes.
-		const int64_t chunk = std::min<int64_t>(nbytes - total_written, kMaxIoChunkBytes);
-		int written = _write(fd_, bytes + total_written, static_cast<unsigned int>(chunk));
-		if (written < 0) {
-			if (errno == EINTR) {
-				continue;
+		const auto chunk = static_cast<DWORD>(std::min<int64_t>(nbytes - total_written, kMaxIoChunkBytes));
+		OVERLAPPED ov = {};
+		ov.hEvent = write_event_;
+		DWORD written = 0;
+		DWORD error = ERROR_SUCCESS;
+		if (!::WriteFile(h, bytes + total_written, chunk, nullptr, &ov)) {
+			error = ::GetLastError();
+		}
+		bool interrupted = false;
+		bool gave_up = false;
+		if (error == ERROR_IO_PENDING) {
+			while (!interrupted && !gave_up) {
+				const DWORD w = ::WaitForSingleObject(write_event_, never_wait_ ? 0 : 100);
+				if (w == WAIT_OBJECT_0) {
+					break;
+				}
+				// As on POSIX, only once blocked.
+				interrupted = w == WAIT_TIMEOUT && RpcInterrupted(context_);
+				gave_up = w != WAIT_TIMEOUT || never_wait_;
 			}
-			if (errno == EPIPE) {
-				throw IOException("Broken pipe writing to worker");
+			if (interrupted || gave_up) {
+				::CancelIoEx(h, &ov);
 			}
-			throw IOException(std::string("Write error: ") + strerror(errno));
+			error = ERROR_SUCCESS;
+		}
+		// Waits for a cancelled write too: until it has ended the kernel still uses
+		// `ov` and the caller's bytes.
+		if (error == ERROR_SUCCESS && !::GetOverlappedResult(h, &ov, &written, TRUE)) {
+			error = ::GetLastError();
+		}
+		if (interrupted) {
+			throw InterruptException();
+		}
+		if (gave_up) {
+			throw IOException("Worker is not reading its input");
+		}
+		if (error == ERROR_BROKEN_PIPE || error == ERROR_NO_DATA || error == ERROR_PIPE_NOT_CONNECTED) {
+			throw IOException("Broken pipe writing to worker");
+		}
+		if (error != ERROR_SUCCESS) {
+			throw IOException("Write error: " + std::to_string(error));
 		}
 		total_written += written;
 	}

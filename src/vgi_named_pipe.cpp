@@ -28,7 +28,9 @@ int NamedPipeConnect(const std::string &pipe_name, std::chrono::milliseconds tim
 	const auto deadline = std::chrono::steady_clock::now() + timeout;
 	while (true) {
 		HANDLE h = CreateFileA(pipe_name.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
-		                       0, nullptr);
+		                       // Or a read would block a write on the other thread, and
+		                       // neither could be cancelled.
+		                       FILE_FLAG_OVERLAPPED, nullptr);
 		if (h != INVALID_HANDLE_VALUE) {
 			// The server pipe is byte-mode; make sure our handle reads in byte
 			// mode too (default, but be explicit).

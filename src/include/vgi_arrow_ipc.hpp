@@ -64,8 +64,17 @@ private:
 // Writes to a file descriptor. NON-OWNING: never closes the fd.
 class FdOutputStream : public VgiOutputStream {
 public:
-	explicit FdOutputStream(int fd);
-	~FdOutputStream() override = default;
+	//! A write waits for as long as the worker takes to accept it. With a `context`,
+	//! Ctrl-C ends that wait (InterruptException); a dead worker always does.
+	explicit FdOutputStream(int fd, ClientContext *context = nullptr);
+	~FdOutputStream() override;
+
+	//! From now on ignore the context (it may be destroyed) and fail with an
+	//! IOException where a write would have to wait.
+	void DetachForTeardown() {
+		context_ = nullptr;
+		never_wait_ = true;
+	}
 
 	void Close() override;
 	bool closed() const override;
@@ -78,6 +87,12 @@ private:
 	int fd_;
 	int64_t position_;
 	bool is_open_;
+	ClientContext *context_;
+	bool is_socket_ = false;
+	bool never_wait_ = false;
+#if defined(_WIN32)
+	void *write_event_ = nullptr; // manual-reset event for overlapped writes (HANDLE)
+#endif
 };
 
 // Non-null values of a string column. A null or empty batch yields {}; a missing

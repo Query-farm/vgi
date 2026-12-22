@@ -31,6 +31,9 @@ void ResetChildSignalDispositions();
 // child's ResetChildSignalDispositions() runs (e.g. a SIGTERM from ~SubProcess
 // on a just-spawned worker): a pending signal is delivered only after the
 // reset, so it takes its default action.
+// Where descriptors cannot be created close-on-exec (macOS), it also excludes
+// CreateCloexecPipe / CreateCloexecSocket on other threads, whose descriptors the
+// child would otherwise inherit. Do not call those while holding one.
 class ScopedForkSignalBlock {
 public:
 	ScopedForkSignalBlock();
@@ -45,7 +48,14 @@ public:
 private:
 	sigset_t saved_;
 	bool active_ = false;
+	bool locked_ = false;
 };
+
+// pipe() / socket() whose descriptors no concurrently spawned process can inherit:
+// a worker holding another worker's pipe end would hide that worker's death.
+// Same results as the plain calls (-1 and errno on failure).
+int CreateCloexecPipe(int fds[2]);
+int CreateCloexecSocket(int family, int type, int protocol);
 #endif
 
 // pipe() pair, both ends FD_CLOEXEC; closed on destruction.
