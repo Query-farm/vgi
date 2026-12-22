@@ -1295,7 +1295,9 @@ static bool ExtractPartitionEqualityExpression(const Expression &expr, std::vect
 		auto comparison = expr.GetExpressionType();
 		auto constant = ExpressionFilter::TryGetColumnConstantComparison(expr.Cast<BoundFunctionExpression>(), comparison);
 		if (constant && comparison == ExpressionType::COMPARE_EQUAL) {
-			out.push_back(constant->GetValue());
+			if (!constant->GetValue().IsNull()) { // `= NULL` selects no partition
+				out.push_back(constant->GetValue());
+			}
 			return true;
 		}
 		return false;
@@ -1305,7 +1307,10 @@ static bool ExtractPartitionEqualityExpression(const Expression &expr, std::vect
 		if (children.size() < 2 || !ExpressionFilter::IsSimpleFilterColumnRef(*children[0])) return false;
 		for (idx_t i = 1; i < children.size(); i++) {
 			if (children[i]->GetExpressionClass() != ExpressionClass::BOUND_CONSTANT) return false;
-			out.push_back(children[i]->Cast<BoundConstantExpression>().GetValue());
+			auto &value = children[i]->Cast<BoundConstantExpression>().GetValue();
+			if (!value.IsNull()) { // a NULL in the list selects no partition
+				out.push_back(value);
+			}
 		}
 		return true;
 	}
@@ -1876,7 +1881,7 @@ unique_ptr<GlobalTableFunctionState> VgiTableFunctionInitGlobal(ClientContext &c
 	auto &bind_data = input.bind_data->Cast<VgiTableFunctionBindData>();
 
 	// TABLESAMPLE pushdown (SYSTEM_SAMPLE percentage only).
-	if (input.sample_options) {
+	if (input.sample_options && input.sample_options->is_percentage) {
 		double pct = input.sample_options->sample_size.GetValue<double>();
 		int64_t seed = input.sample_options->seed.IsValid()
 		    ? static_cast<int64_t>(input.sample_options->seed.GetIndex()) : -1;
@@ -1983,8 +1988,12 @@ unique_ptr<GlobalTableFunctionState> VgiTableFunctionInitGlobal(ClientContext &c
 			if (cache_eval.partition_enumerable && !cache_eval.partition_enumerated_tuples.empty()) {
 				std::vector<VgiResultCacheKey> pkeys;
 				pkeys.reserve(cache_eval.partition_enumerated_tuples.size());
+				std::set<std::string> seen; // IN ('US', 'US') asks for one partition
 				for (auto &tuple : cache_eval.partition_enumerated_tuples) {
 					auto disc = PartitionDiscriminator(context, tuple, cache_eval.partition_types);
+					if (!seen.insert(disc).second) {
+						continue;
+					}
 					pkeys.push_back(
 					    BuildPartitionKey(cache_eval.key, cache_eval.partition_residual_filter_bytes, disc));
 				}
@@ -3509,7 +3518,7 @@ static bool AdvanceToNextSplit(ClientContext &context, const VgiTableFunctionBin
 			                 global_state.join_keys_buffers,
 			                 "",             // phase
 			                 std::nullopt,   // order_by
-			                 std::nullopt,   // table_sample
+			                 global_state.table_sample_hint,
 			                 global_state.init_opaque_data,
 			                 std::nullopt,                // finalize_state_id
 			                 {global_state.splits[idx].token}); // one split per claim

@@ -691,6 +691,23 @@ unique_ptr<FunctionData> VgiAggregateFunctionBind(BindAggregateFunctionInput &in
 					    i < func_info.positional_names.size() ? func_info.positional_names[i] : std::to_string(i));
 				}
 				Value val = ExpressionExecutor::EvaluateScalar(context, *expr);
+				// As for scalar functions: the binder may leave the literal uncast.
+				if (i < function.GetArguments().size()) {
+					const auto &declared = function.GetArguments()[i];
+					if (declared.id() != LogicalTypeId::ANY && declared.id() != LogicalTypeId::INVALID &&
+					    val.type() != declared) {
+						string cast_error;
+						auto casted = val.DefaultTryCastAs(declared, &cast_error);
+						if (!casted) {
+							throw BinderException("Constant argument '%s' of function '%s': cannot cast %s to %s: %s",
+							                      i < func_info.positional_names.size() ? func_info.positional_names[i]
+							                                                            : "parameter " + std::to_string(i),
+							                      func_info.function_name, val.type().ToString(), declared.ToString(),
+							                      cast_error);
+						}
+						val = std::move(*casted);
+					}
+				}
 				const_values.push_back(val);
 				const_indices.push_back(i);
 			}

@@ -904,12 +904,13 @@ public:
 	// Redact keys per secret type name, recorded at ATTACH.
 	void SetRedactKeys(const std::string &secret_type_name, case_insensitive_set_t keys) {
 		std::lock_guard<std::mutex> lock(redact_mutex_);
-		redact_keys_[secret_type_name] = std::move(keys);
+		// DuckDB lowercases a secret's type before asking for its redact keys.
+		redact_keys_[StringUtil::Lower(secret_type_name)] = std::move(keys);
 	}
 
 	case_insensitive_set_t GetRedactKeys(const std::string &secret_type_name) const {
 		std::lock_guard<std::mutex> lock(redact_mutex_);
-		auto it = redact_keys_.find(secret_type_name);
+		auto it = redact_keys_.find(StringUtil::Lower(secret_type_name));
 		if (it != redact_keys_.end()) {
 			return it->second;
 		}
@@ -2562,18 +2563,17 @@ static unique_ptr<Catalog> VgiCatalogAttach(optional_ptr<StorageExtensionInfo> s
 				const std::string registered_name = alias_lower + "." + StringUtil::Lower(fmt.format_name);
 
 				// A registry hit is a re-ATTACH of the same alias (the system-catalog
-				// entry outlives DETACH): skip.
+				// entry outlives DETACH): replace it, or COPY would keep using the old
+				// attach's location, credentials and option schema.
 				std::lock_guard<std::mutex> lock(vgi_ext->CopyFormatMutex());
-				if (vgi_ext->FindCopyFormatLocked(registered_name)) {
-					continue;
-				}
+				const bool reattach = vgi_ext->FindCopyFormatLocked(registered_name) != nullptr;
 
 				// Defensive: should not happen for alias-scoped names.
 				CatalogEntryRetriever retriever {context};
 				auto clash = system_catalog.GetEntry(retriever, DEFAULT_SCHEMA,
 				                                     {CatalogType::COPY_FUNCTION_ENTRY, QualifiedName(Identifier(registered_name))},
 				                                     OnEntryNotFound::RETURN_NULL);
-				if (clash) {
+				if (clash && !reattach) {
 					throw BinderException(
 					    "Cannot register COPY format '%s' for catalog '%s': a COPY format with that name "
 					    "already exists.",
@@ -2605,6 +2605,9 @@ static unique_ptr<Catalog> VgiCatalogAttach(optional_ptr<StorageExtensionInfo> s
 				cf.extension = registered_name;
 
 				CreateCopyFunctionInfo cf_info(std::move(cf));
+				if (reattach) {
+					cf_info.on_conflict = OnCreateConflict::REPLACE_ON_CONFLICT;
+				}
 				cf_info.comment = fmt.comment.has_value() ? Value(*fmt.comment) : Value();
 				for (auto &tag : fmt.tags) {
 					cf_info.tags[tag.first] = tag.second;
@@ -3715,8 +3718,11 @@ VgiResultCache &GetResultCache(DatabaseInstance &db) {
 VgiResultCache &GetResultCache(ClientContext &context) {
 	return GetResultCache(*context.db);
 }
+VgiMemoArenaRegistry &GetMemoArenaRegistry(DatabaseInstance &db) {
+	return ::duckdb::VgiStorageExtension::MemoArenas(db);
+}
 VgiMemoArenaRegistry &GetMemoArenaRegistry(ClientContext &context) {
-	return ::duckdb::VgiStorageExtension::MemoArenas(*context.db);
+	return GetMemoArenaRegistry(*context.db);
 }
 VgiLocationPolicy *FindVgiLocationPolicy(DatabaseInstance &db) {
 	return ::duckdb::VgiStorageExtension::FindLocationPolicy(db);

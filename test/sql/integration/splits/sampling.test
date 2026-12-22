@@ -1,0 +1,19 @@
+# name: test/sql/integration/splits/sampling.test
+# description: A pushed-down TABLESAMPLE reaches every split
+# group: [vgi_integration_splits]
+
+require-env VGI_REGRESSION_WORKER
+
+require vgi
+
+# For an http:// worker.
+require httpfs
+
+statement ok
+ATTACH 'regress' AS r (TYPE vgi, LOCATION '${VGI_REGRESSION_WORKER}');
+
+
+query I
+SELECT DISTINCT pct FROM r.main.split_sample() TABLESAMPLE SYSTEM (10%);
+----
+10.0

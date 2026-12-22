@@ -1,0 +1,19 @@
+# name: test/sql/integration/aggregate/const_param_cast.test
+# description: A constant aggregate argument arrives as its declared type
+# group: [vgi_integration_aggregate]
+
+require-env VGI_REGRESSION_WORKER
+
+require vgi
+
+# For an http:// worker.
+require httpfs
+
+statement ok
+ATTACH 'regress' AS r (TYPE vgi, LOCATION '${VGI_REGRESSION_WORKER}');
+
+
+query III
+SELECT r.main.const_type(v, 0.5), r.main.const_type(v, 1), r.main.const_type(v, 2::DOUBLE) FROM (SELECT 1::BIGINT AS v);
+----
+double	double	double

@@ -1,0 +1,19 @@
+# name: test/sql/integration/table/stray_stdout.test
+# description: Bytes that are not Arrow IPC fail the scan instead of ending it early
+# group: [vgi_integration_table]
+
+require-env VGI_FAULT_WORKER
+
+require vgi
+
+# For an http:// worker.
+require httpfs
+
+statement ok
+ATTACH 'faults' AS f (TYPE vgi, LOCATION '${VGI_FAULT_WORKER}');
+
+
+statement error
+SELECT count(*) FROM f.main.stray_stdout();
+----
+Failed to read data batch

@@ -1,0 +1,37 @@
+# name: test/sql/integration/copy_from/reattach.test
+# description: A COPY format uses the current ATTACH of its alias
+# group: [vgi_integration_copy_from]
+
+require-env VGI_REGRESSION_WORKER
+
+# The two LOCATIONs differ in the worker's command line, which only a spawned worker has.
+require-env-not VGI_HTTP_TRANSPORT
+
+require vgi
+
+# For an http:// worker.
+require httpfs
+
+statement ok
+ATTACH 'regress' AS cw (TYPE vgi, LOCATION '${VGI_REGRESSION_WORKER} --tag one');
+
+statement ok
+CREATE TABLE who (tag VARCHAR);
+
+statement ok
+COPY who FROM '/dev/null' (FORMAT 'cw.whoami');
+
+statement ok
+DETACH cw;
+
+statement ok
+ATTACH 'regress' AS cw (TYPE vgi, LOCATION '${VGI_REGRESSION_WORKER} --tag two');
+
+statement ok
+COPY who FROM '/dev/null' (FORMAT 'cw.whoami');
+
+query I
+SELECT tag FROM who;
+----
+one
+two

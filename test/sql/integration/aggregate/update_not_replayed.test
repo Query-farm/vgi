@@ -1,0 +1,19 @@
+# name: test/sql/integration/aggregate/update_not_replayed.test
+# description: An aggregate update whose reply is lost is never applied twice
+# group: [vgi_integration_aggregate]
+
+require-env VGI_FAULT_WORKER
+
+require vgi
+
+# For an http:// worker.
+require httpfs
+
+statement ok
+ATTACH 'faults' AS f (TYPE vgi, LOCATION '${VGI_FAULT_WORKER}');
+
+
+statement error
+SELECT f.main.sum_dies_once(v) FROM (SELECT 1::BIGINT AS v FROM range(10));
+----
+IO Error

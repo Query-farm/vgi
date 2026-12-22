@@ -156,7 +156,8 @@ format that supports both read and write is advertised once with `direction='bot
   which CLAUDE.md notes has divergent semantics under HTTP worker pooling — treat as
   best-effort.
 - **DETACH** does not unregister the format (same lifecycle gap as COPY FROM / the
-  secret provider); the entry persists for the DB's lifetime.
+  secret provider); the entry persists until an `ATTACH` under
+  the same alias replaces it.
 
 ## Temp-file overwrite (`use_tmp_file`)
 

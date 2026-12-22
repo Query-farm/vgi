@@ -1,0 +1,24 @@
+# name: test/sql/integration/table/sample_rows_not_percent.test
+# description: TABLESAMPLE SYSTEM (n ROWS) is not pushed as n percent
+# group: [vgi_integration_table]
+
+require-env VGI_REGRESSION_WORKER
+
+require vgi
+
+# For an http:// worker.
+require httpfs
+
+statement ok
+ATTACH 'regress' AS r (TYPE vgi, LOCATION '${VGI_REGRESSION_WORKER}');
+
+
+query I
+SELECT DISTINCT pct FROM r.main.sample_pct() TABLESAMPLE SYSTEM (10%);
+----
+10.0
+
+query I
+SELECT count(*) FROM (SELECT DISTINCT pct FROM r.main.sample_pct() TABLESAMPLE SYSTEM (5 ROWS)) WHERE pct = 5.0;
+----
+0

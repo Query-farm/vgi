@@ -146,6 +146,7 @@ registered format** — it persists (inert) for the database's lifetime, mirrori
 Orchard remote secret provider's lifecycle gap. Consequences:
 
 - A detached catalog's scoped format name keeps occupying the global namespace
-  (re-`ATTACH` of the same alias is idempotent — the prior entry is reused).
+  until an `ATTACH` under the same alias replaces it with the new attach's location
+  and credentials.
 - A `COPY` issued after `DETACH` has no live catalog to refresh OAuth through; it will
   fail rather than silently use a stale token.
