@@ -1,0 +1,28 @@
+# name: test/sql/integration/cache/buffered_input_schema_key.test
+# description: Buffered result-cache entries are keyed on the input schema
+# group: [vgi_integration_cache]
+
+require-env VGI_TEST_WORKER
+
+require vgi
+
+# For an http:// worker.
+require httpfs
+
+statement ok
+ATTACH 'example' AS ex (TYPE vgi, LOCATION '${VGI_TEST_WORKER}');
+
+statement ok
+SELECT * FROM vgi_result_cache_flush();
+
+
+# The same four bytes.
+query I
+SELECT a FROM ex.cached_sum_all((SELECT (-1)::INTEGER AS a));
+----
+-1
+
+query I
+SELECT a FROM ex.cached_sum_all((SELECT 4294967295::UINTEGER AS a));
+----
+4294967295

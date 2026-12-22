@@ -171,6 +171,8 @@ struct ChunkExchange {
 	// Per-value cache hits, emitted ahead of the first worker reply.
 	VgiBatchPtr cached;
 	std::vector<int32_t> cached_parent;
+	// Seconds until the first of those hits expires (unset: no hits, or none expire).
+	std::optional<int64_t> cached_remaining_s;
 	// Conditional revalidation, armed only when the chunk is a single call.
 	std::shared_ptr<const VgiResultCacheEntry> reval_entry;
 	// Per-value store: possible for this chunk, the sort-key blob per distinct tuple,
@@ -490,7 +492,17 @@ OperatorResultType EmitServedSlice(VgiLateralBatchOperatorState &state, const Ar
 // cache entry (allow_disk=true: the disk tier is used when configured). Clears
 // the capture state. Returns true iff an entry was stored.
 bool CommitCapture(VgiLateralBatchOperatorState &state, const VgiTableInOutBindData &bd, ClientContext &ctx) {
-	auto sr = StoreExchangeMemoEntry(GetResultCache(ctx), state.capture_key, state.cache_cc, state.cache_catalog_name,
+	// The chunk is only as fresh as the oldest memoized row in it.
+	auto cc = state.cache_cc;
+	if (state.ex.cached_remaining_s) {
+		cc.ttl_seconds = std::min(cc.ttl_seconds.value_or(state.cache_default_ttl_seconds), *state.ex.cached_remaining_s);
+		if (*cc.ttl_seconds <= 0) {
+			state.capturing = false;
+			state.capture_pending.clear();
+			return false;
+		}
+	}
+	auto sr = StoreExchangeMemoEntry(GetResultCache(ctx), state.capture_key, cc, state.cache_catalog_name,
 	                                 state.cache_default_ttl_seconds, state.capture_pending,
 	                                 /*allow_disk=*/true);
 	if (sr.stored) {
@@ -646,8 +658,9 @@ OperatorResultType PhysicalVgiLateralBatch::Execute(ExecutionContext &context, D
 	auto store_per_value = [&](const VgiBatchPtr &batch,
 	                           const std::vector<int32_t> &call_parent) {
 		auto &ex = state.ex;
+		// Arena entries outlive the transaction, so transaction-scoped output never goes in.
 		if (!ex.pv_store_possible || !state.cache_cc.per_value || !state.cache_cc.Cacheable() ||
-		    ex.pv_blobs.empty()) {
+		    state.cache_cc.TransactionScoped() || ex.pv_blobs.empty()) {
 			return;
 		}
 		std::vector<std::vector<int32_t>> rows_by_row(ex.call_len);
@@ -1125,6 +1138,9 @@ OperatorResultType PhysicalVgiLateralBatch::Execute(ExecutionContext &context, D
 	ex.active = true;
 	ex.dd = std::move(dd);
 	ex.needs_expand = needs_expand;
+	if (pv_hit_count > 0 && !pv_probe.latch_all_never_expires) {
+		ex.cached_remaining_s = pv_probe.latch_min_remaining_s;
+	}
 	state.capturing = false;
 	state.capture_pending.clear();
 

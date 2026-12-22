@@ -321,6 +321,17 @@ bool BuildExchangeCacheKeyStaticFields(ClientContext &context,
 	return true;
 }
 
+std::string SerializeTypesForKey(const vector<LogicalType> &types) {
+	std::string out;
+	for (auto &type : types) {
+		out += '\x1f';
+		out += type.ToString();
+	}
+	return out;
+}
+
+// The input hashes below cover values only, so the input's names and types are part
+// of the static key: 1.25::DECIMAL(4,2) and 12.5::DECIMAL(4,1) store the same integer.
 bool BuildExchangeCacheKeyStatic(ClientContext &context, const VgiTableInOutBindData &bd,
                                  const std::vector<int32_t> &projection_ids, VgiResultCacheKey &key,
                                  std::string &catalog_name, int64_t &catalog_version, const char *&reason,
@@ -328,7 +339,8 @@ bool BuildExchangeCacheKeyStatic(ClientContext &context, const VgiTableInOutBind
 	return BuildExchangeCacheKeyStaticFields(context, bd.attach_params, bd.function_name, bd.schema_name,
 	                                         SerializeArgumentsForKey(bd.arguments.batch), bd.settings,
 	                                         projection_ids, bd.secret_dependent, bd.bind_result.secret_scope, key,
-	                                         catalog_name, catalog_version, reason, operator_kind);
+	                                         catalog_name, catalog_version, reason,
+	                                         operator_kind + "\x1fin:" + (bd.input_schema ? bd.input_schema->ToString() : ""));
 }
 
 // Process-static: a FileHandle references the FileSystem that opened it, so the

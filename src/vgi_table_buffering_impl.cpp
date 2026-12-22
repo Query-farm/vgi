@@ -511,6 +511,13 @@ PhysicalVgiTableBufferingFunction::GetGlobalSinkState(ClientContext &context) co
 		int64_t catalog_version = 0;
 		if (BuildExchangeCacheKeyStatic(context, bd, proj_key, gstate->cache_key,
 		                                gstate->cache_catalog_name, catalog_version, reason, "buffered")) {
+			// The worker applies the pushed-down filters, so its output depends on them.
+			if (pushdown_filters) {
+				gstate->cache_key.filter_bytes = pushdown_filters->ToString();
+			}
+			for (auto &keys : join_keys_buffers) {
+				gstate->cache_key.filter_bytes += "|" + keys->ToString();
+			}
 			gstate->cache_eligible = true;
 			Value ttl_v;
 			if (context.TryGetCurrentSetting("vgi_result_cache_default_ttl_seconds", ttl_v)) {

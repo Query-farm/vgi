@@ -1,0 +1,32 @@
+# name: test/sql/integration/cache/buffered_filter_key.test
+# description: Buffered result-cache entries are keyed on the pushed-down filters
+# group: [vgi_integration_cache]
+
+require-env VGI_REGRESSION_WORKER
+
+require vgi
+
+# For an http:// worker.
+require httpfs
+
+statement ok
+ATTACH 'regress' AS r (TYPE vgi, LOCATION '${VGI_REGRESSION_WORKER}');
+
+statement ok
+SELECT * FROM vgi_result_cache_flush();
+
+
+query I
+SELECT x FROM r.main.cached_filter_echo((SELECT unnest([1, 2, 3])::BIGINT AS x)) WHERE x = 1;
+----
+1
+
+query I
+SELECT x FROM r.main.cached_filter_echo((SELECT unnest([1, 2, 3])::BIGINT AS x)) WHERE x = 2;
+----
+2
+
+query I
+SELECT count(*) FROM r.main.cached_filter_echo((SELECT unnest([1, 2, 3])::BIGINT AS x));
+----
+3

@@ -505,14 +505,18 @@ void VgiScalarFunctionExecute(DataChunk &args, ExpressionState &state, Vector &r
 		local_state.cache_key_built = true;
 		std::string canon_args; // canonical const-arg serialization (stable per bind)
 		for (auto &cv : bind_data->const_values) {
-			canon_args += cv.ToString();
+			// Typed and quoted: ToString() renders 'NULL' and NULL, or 1 and '1', alike.
+			canon_args += cv.type().ToString() + ":" + cv.ToSQLString();
 			canon_args += '\x1f';
 		}
 		const char *reason = nullptr;
 		int64_t cver = 0;
 		// The return type in operator_kind keys the shape, so cached bytes never meet a
-		// changed output schema (VgiResultCacheKey::shape_key).
-		const std::string op_kind = "scalar\x1f" + result.GetType().ToString();
+		// changed output schema (VgiResultCacheKey::shape_key). The input types belong to
+		// it too: a tuple's sort key holds only its physical values, and an ANY parameter
+		// makes 1.25::DECIMAL(4,2) and 12.5::DECIMAL(4,1) the same one.
+		const std::string op_kind =
+		    "scalar\x1f" + result.GetType().ToString() + "\x1fin" + SerializeTypesForKey(ship->GetTypes());
 		if (BuildExchangeCacheKeyStaticFields(context, bind_data->attach_params, bind_data->function_name,
 		                                      bind_data->schema_name, canon_args, bind_data->settings, {},
 		                                      local_state.secret_dependent, local_state.secret_scope,
@@ -737,7 +741,8 @@ void VgiScalarFunctionExecute(DataChunk &args, ExpressionState &state, Vector &r
 		if (pv_store) {
 			GetResultCache(context).RecordExchangeMiss();
 		}
-		if (pv_store && cc.Cacheable() && !miss_indices.empty()) {
+		// Arena entries outlive the transaction, so transaction-scoped output never goes in.
+		if (pv_store && cc.Cacheable() && !cc.TransactionScoped() && !miss_indices.empty()) {
 			// The missed tuples' rows are exactly `fresh` (m rows, ascending-d-among-misses);
 			// their keys are pv_blobs[miss_indices[j]]. Build the raw blobs if the probe was
 			// disarmed (first exchange). Cap bounds per-chunk fill on a high-cardinality input.

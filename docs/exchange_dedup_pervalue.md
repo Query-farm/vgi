@@ -10,6 +10,9 @@ streaming table-in-out, batched correlated LATERAL) and reframes the existing pe
 result caches (M1/M2) as a coarse outer layer over a finer **per-value** one. Buffered (M3, a
 *reduce*) is unaffected.
 
+Never memoized per value: transaction-scoped output (an entry outlives its transaction) and
+dictionary-encoded output (merging every memoized row's dictionary overflows a narrow index type).
+
 ## 1. Motivation
 
 The exchange-mode result cache (M1 streaming, M2 LATERAL, M3 buffered) keys on the **whole input

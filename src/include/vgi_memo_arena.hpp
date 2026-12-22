@@ -26,9 +26,11 @@
 
 namespace duckdb {
 class ClientContext;
+class DatabaseInstance;
 namespace vgi {
 class VgiMemoArenaRegistry;
 VgiMemoArenaRegistry &GetMemoArenaRegistry(ClientContext &context);
+VgiMemoArenaRegistry &GetMemoArenaRegistry(DatabaseInstance &db);
 
 // PerValueDiskBackend — optional disk tier for arena slots. Each slot persists as
 // a self-contained Arrow IPC blob, so a warm memo survives a restart and is shared

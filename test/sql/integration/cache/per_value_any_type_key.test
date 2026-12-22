@@ -1,0 +1,39 @@
+# name: test/sql/integration/cache/per_value_any_type_key.test
+# description: Per-value entries of an ANY argument are keyed on the argument's type
+# group: [vgi_integration_cache]
+
+require-env VGI_REGRESSION_WORKER
+
+require vgi
+
+# For an http:// worker.
+require httpfs
+
+statement ok
+ATTACH 'regress' AS r (TYPE vgi, LOCATION '${VGI_REGRESSION_WORKER}');
+
+statement ok
+SELECT * FROM vgi_result_cache_flush();
+
+
+query I
+SELECT r.main.any_label(d) FROM (SELECT 1.25::DECIMAL(4,2) AS d FROM range(3));
+----
+decimal128(4, 2):1.25
+decimal128(4, 2):1.25
+decimal128(4, 2):1.25
+
+query I
+SELECT DISTINCT r.main.any_label(d) FROM (SELECT 12.5::DECIMAL(4,1) AS d FROM range(3));
+----
+decimal128(4, 1):12.5
+
+query I
+SELECT DISTINCT l.label FROM (SELECT 1.25::DECIMAL(4,2) AS d FROM range(3)) t, LATERAL r.main.any_label_row(t.d) l;
+----
+decimal128(4, 2):1.25
+
+query I
+SELECT DISTINCT l.label FROM (SELECT 12.5::DECIMAL(4,1) AS d FROM range(3)) t, LATERAL r.main.any_label_row(t.d) l;
+----
+decimal128(4, 1):12.5

@@ -1,0 +1,25 @@
+# name: test/sql/integration/cache/per_value_transaction_scope.test
+# description: scope=transaction results never reach the cross-transaction per-value memo
+# group: [vgi_integration_cache]
+
+require-env VGI_REGRESSION_WORKER
+
+require vgi
+
+# For an http:// worker.
+require httpfs
+
+statement ok
+ATTACH 'regress' AS r (TYPE vgi, LOCATION '${VGI_REGRESSION_WORKER}');
+
+statement ok
+SELECT * FROM vgi_result_cache_flush();
+
+
+statement ok
+CREATE TABLE first AS SELECT DISTINCT r.main.txn_nonce(x) AS n FROM (SELECT 7::BIGINT AS x FROM range(3));
+
+query I
+SELECT count(*) FROM (SELECT DISTINCT r.main.txn_nonce(x) AS n FROM (SELECT 7::BIGINT AS x FROM range(3))) JOIN first USING (n);
+----
+0

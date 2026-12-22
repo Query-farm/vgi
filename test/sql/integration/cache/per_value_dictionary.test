@@ -1,0 +1,31 @@
+# name: test/sql/integration/cache/per_value_dictionary.test
+# description: Per-value memo of a dictionary<int8> output survives more batches than its indices allow
+# group: [vgi_integration_cache]
+
+require-env VGI_REGRESSION_WORKER
+
+require vgi
+
+# For an http:// worker.
+require httpfs
+
+statement ok
+ATTACH 'regress' AS r (TYPE vgi, LOCATION '${VGI_REGRESSION_WORKER}');
+
+statement ok
+SELECT * FROM vgi_result_cache_flush();
+
+
+loop i 0 8
+
+query I
+SELECT count(*) FROM (SELECT ('v' || x) = r.main.dict_label(x)::VARCHAR AS ok FROM (SELECT (${i} * 50 + a)::BIGINT AS x FROM range(50) t(a))) WHERE ok;
+----
+50
+
+endloop
+
+query I
+SELECT count(*) FROM (SELECT ('v' || x) = r.main.dict_label(x)::VARCHAR AS ok FROM (SELECT a::BIGINT AS x FROM range(100) t(a))) WHERE ok;
+----
+100

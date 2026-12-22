@@ -74,6 +74,7 @@ std::vector<std::string> InputRowSortKeys(ClientContext &context, DataChunk &chu
 //! commutative and associative (independent of chunk order and of which thread
 //! folded a chunk) and, unlike XOR, keeps duplicates; partials merge field-wise.
 //! FinalizeInputDigest renders it as hex for VgiResultCacheKey::input_hash.
+std::string SerializeTypesForKey(const vector<LogicalType> &types);
 void AccumulateInputDigest(DataChunk &chunk, uint64_t &sum_lo, uint64_t &sum_hi, uint64_t &row_count);
 std::string FinalizeInputDigest(uint64_t sum_lo, uint64_t sum_hi, uint64_t row_count);
 

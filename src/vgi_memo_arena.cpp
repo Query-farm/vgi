@@ -45,6 +45,20 @@ int64_t NowUnix() {
 	    .count();
 }
 
+// The arena keeps concatenating batches, which merges their dictionaries: the values
+// of every memoized row pile up under one index type, and an int8 index overflows.
+bool HasDictionary(const ArrowSchema &schema) {
+	if (schema.dictionary) {
+		return true;
+	}
+	for (int64_t i = 0; i < schema.n_children; i++) {
+		if (HasDictionary(*schema.children[i])) {
+			return true;
+		}
+	}
+	return false;
+}
+
 VgiBatchPtr DeserializeBatchFromIpc(const std::string &ipc) {
 	// May be a 0-row batch (a negative memo).
 	return Guard("ipc read", [&] { return DeserializeBatch(VgiBuffer::FromString(ipc)); });
@@ -300,6 +314,9 @@ int64_t VgiMemoArena::LoadFromBackend(int64_t now_unix) {
 	int64_t cursor = 0;
 	for (auto &p : slots) {
 		auto b = DeserializeBatchFromIpc(p.ipc);
+		if (HasDictionary(b->schema()->c_schema())) {
+			return 0; // stored by an earlier version; one arena has one schema
+		}
 		if (!schema_) {
 			schema_ = b->schema();
 		}
@@ -349,6 +366,7 @@ void VgiMemoArena::CompactLocked(std::chrono::steady_clock::time_point now) {
 	std::vector<int64_t> logical;
 	logical.reserve(static_cast<size_t>(base_rows_ + tail_rows_ - dead_rows_));
 	std::vector<std::string> stale_keys;
+	std::vector<std::pair<VgiMemoSlot *, int64_t>> moved; // slot, new row_start
 	int64_t cursor = 0;
 	for (auto &kv : slots_) {
 		VgiMemoSlot &s = kv.second;
@@ -359,17 +377,22 @@ void VgiMemoArena::CompactLocked(std::chrono::steady_clock::time_point now) {
 		for (int32_t o = 0; o < s.length; o++) {
 			logical.push_back(s.row_start + static_cast<int64_t>(o));
 		}
-		s.row_start = cursor; // new offset in the rebuilt base
+		moved.emplace_back(&s, cursor); // new offset in the rebuilt base
 		cursor += s.length;
-	}
-	for (auto &k : stale_keys) {
-		slots_.erase(k);
 	}
 	VgiBatchPtr nb;
 	if (logical.empty()) {
 		nb = VgiBatch::MakeEmpty(schema_);
 	} else {
 		nb = MaterializeLocked(logical);
+	}
+	// Nothing below throws: slots and rows must change together, or a slot would
+	// point at another value's rows.
+	for (auto &m : moved) {
+		m.first->row_start = m.second;
+	}
+	for (auto &k : stale_keys) {
+		slots_.erase(k);
 	}
 	base_ = nb;
 	base_rows_ = cursor;
@@ -415,6 +438,9 @@ VgiMemoArena::Stats VgiMemoArena::GetStats() {
 
 std::shared_ptr<VgiMemoArena> VgiMemoArenaRegistry::GetOrCreate(const std::string &static_fp,
                                                                 const VgiSchemaPtr &schema) {
+	if (schema && HasDictionary(schema->c_schema())) {
+		return nullptr; // the caller skips memoization
+	}
 	std::lock_guard<std::mutex> lg(mu_);
 	++tick_;
 	auto it = arenas_.find(static_fp);

@@ -1,0 +1,46 @@
+# name: test/sql/integration/cache/lateral_ttl_not_extended.test
+# description: A chunk holding memoized rows is not cached past those rows' expiry
+# group: [vgi_integration_cache]
+
+require-env VGI_REGRESSION_WORKER
+
+require vgi
+
+# For an http:// worker.
+require httpfs
+
+statement ok
+ATTACH 'regress' AS r (TYPE vgi, LOCATION '${VGI_REGRESSION_WORKER}');
+
+statement ok
+SELECT * FROM vgi_result_cache_flush();
+
+
+# One thread, so the DISTINCT below LATERAL hands over full chunks mixing memoized and
+# new rows. Two of them: a scan's first chunk is not stored when it starts with memoized rows.
+statement ok
+SET threads = 1;
+
+statement ok
+SET vgi_result_cache_per_value_max_stores_per_chunk = 0;
+
+statement ok
+CREATE TABLE first AS SELECT x, l.nonce FROM (SELECT 2 * range + 1 AS x FROM range(2048)) t, LATERAL r.main.ttl_nonce(t.x, ttl := 4) l;
+
+statement ok
+SELECT sleep_ms(2500);
+
+# Odd x come from the memo (1.5 seconds left), even x from the worker.
+query I
+SELECT count(*) > 0 FROM (SELECT range AS x FROM range(1, 4097)) t, LATERAL r.main.ttl_nonce(t.x, ttl := 4) l JOIN first f ON f.x = t.x AND f.nonce = l.nonce;
+----
+true
+
+statement ok
+SELECT sleep_ms(2500);
+
+# Five seconds on, nothing of `first` may be served.
+query I
+SELECT count(*) FROM (SELECT range AS x FROM range(1, 4097)) t, LATERAL r.main.ttl_nonce(t.x, ttl := 4) l JOIN first f ON f.x = t.x AND f.nonce = l.nonce;
+----
+0

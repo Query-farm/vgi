@@ -1,0 +1,28 @@
+# name: test/sql/integration/cache/buffered_input_column_order_key.test
+# description: Buffered result-cache entries are keyed on the input's column order
+# group: [vgi_integration_cache]
+
+require-env VGI_TEST_WORKER
+
+# Not every SDK's cached_sum_all takes two columns; this is set for the Python worker only.
+require-env VGI_REGRESSION_WORKER
+
+require vgi
+
+# For an http:// worker.
+require httpfs
+
+statement ok
+ATTACH 'example' AS ex (TYPE vgi, LOCATION '${VGI_TEST_WORKER}');
+
+statement ok
+SELECT * FROM vgi_result_cache_flush();
+
+
+statement ok
+SELECT * FROM ex.cached_sum_all((SELECT 1::BIGINT AS a, 2::BIGINT AS b));
+
+query II
+SELECT a, b FROM ex.cached_sum_all((SELECT 1::BIGINT AS b, 2::BIGINT AS a));
+----
+2	1

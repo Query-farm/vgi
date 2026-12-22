@@ -1,0 +1,33 @@
+# name: test/sql/integration/cache/partition_in_list.test
+# description: Per-partition serve of an IN list with duplicates or NULL
+# group: [vgi_integration_cache]
+
+require-env VGI_TEST_WORKER
+
+require vgi
+
+# For an http:// worker.
+require httpfs
+
+statement ok
+ATTACH 'example' AS ex (TYPE vgi, LOCATION '${VGI_TEST_WORKER}');
+
+statement ok
+SELECT * FROM vgi_result_cache_flush();
+
+
+statement ok
+SELECT country, sales FROM ex.cache_partition_scope(3);
+
+query II
+SELECT country, count(*) FROM ex.cache_partition_scope(3) WHERE country IN ('US', 'US') GROUP BY ALL;
+----
+US	3
+
+statement ok
+SELECT country, sales FROM ex.cache_partition_parallel(3);
+
+query II
+SELECT country, count(*) FROM ex.cache_partition_parallel(3) WHERE country IN ('US', NULL) GROUP BY ALL;
+----
+US	3

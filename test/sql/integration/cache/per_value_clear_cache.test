@@ -1,0 +1,34 @@
+# name: test/sql/integration/cache/per_value_clear_cache.test
+# description: vgi_clear_cache() drops per-value entries
+# group: [vgi_integration_cache]
+
+require-env VGI_REGRESSION_WORKER
+
+require vgi
+
+# For an http:// worker.
+require httpfs
+
+statement ok
+ATTACH 'regress' AS r (TYPE vgi, LOCATION '${VGI_REGRESSION_WORKER}');
+
+statement ok
+SELECT * FROM vgi_result_cache_flush();
+
+
+statement ok
+CREATE TABLE first AS SELECT DISTINCT r.main.pv_nonce(x) AS n FROM (SELECT 7::BIGINT AS x FROM range(3));
+
+# Memoized.
+query I
+SELECT count(*) FROM (SELECT DISTINCT r.main.pv_nonce(x) AS n FROM (SELECT 7::BIGINT AS x FROM range(3))) JOIN first USING (n);
+----
+1
+
+statement ok
+SELECT * FROM vgi_clear_cache();
+
+query I
+SELECT count(*) FROM (SELECT DISTINCT r.main.pv_nonce(x) AS n FROM (SELECT 7::BIGINT AS x FROM range(3))) JOIN first USING (n);
+----
+0
