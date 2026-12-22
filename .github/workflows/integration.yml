@@ -177,9 +177,6 @@ jobs:
       - name: Run settings validation and cache ownership tests
         run: make test_settings
 
-      - name: Run catalog metadata tests
-        run: make test_catalog
-
       # HTTP interrupts, secret-free parameters and the external-location
       # client, including the storage transfer timeouts against a local server
       # that trickles or stalls (about 2 minutes).
@@ -201,6 +198,11 @@ jobs:
       # every test would skip and the run would report green.
       - name: Install the vgi-python fixture workers
         run: ./scripts/ci_install_fixtures.sh
+
+      - name: Run catalog metadata tests
+        env:
+          VGI_TEST_WORKER: uv run --project /tmp/vgi-python vgi-fixture-worker
+        run: make test_catalog
 
       - name: Test authenticated catalog discovery
         env:
