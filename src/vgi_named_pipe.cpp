@@ -24,8 +24,11 @@
 namespace duckdb {
 namespace vgi {
 
-int NamedPipeConnect(const std::string &pipe_name, std::chrono::milliseconds timeout) {
-	const auto deadline = std::chrono::steady_clock::now() + timeout;
+int NamedPipeConnect(const std::string &pipe_name, std::chrono::milliseconds timeout,
+                     std::optional<std::chrono::milliseconds> missing_timeout) {
+	const auto start = std::chrono::steady_clock::now();
+	const auto deadline = start + timeout;
+	const auto missing_deadline = start + missing_timeout.value_or(timeout);
 	while (true) {
 		HANDLE h = CreateFileA(pipe_name.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
 		                       // Or a read would block a write on the other thread, and
@@ -56,7 +59,7 @@ int NamedPipeConnect(const std::string &pipe_name, std::chrono::milliseconds tim
 			WaitNamedPipeA(pipe_name.c_str(), wait_ms);
 			continue;
 		}
-		if (err == ERROR_FILE_NOT_FOUND) {
+		if (err == ERROR_FILE_NOT_FOUND && std::chrono::steady_clock::now() < missing_deadline) {
 			// Server not listening yet — brief backoff and retry until deadline.
 			Sleep(50);
 			continue;

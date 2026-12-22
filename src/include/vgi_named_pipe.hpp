@@ -15,6 +15,7 @@
 #include "vgi_subprocess.hpp"
 
 #include <chrono>
+#include <optional>
 #include <string>
 
 namespace duckdb {
@@ -24,7 +25,9 @@ namespace vgi {
 // Retries on ERROR_PIPE_BUSY (via WaitNamedPipe) and ERROR_FILE_NOT_FOUND
 // (server not up yet) until `timeout` elapses. Returns a CRT file descriptor
 // owning the pipe HANDLE (close with _close). Throws IOException on failure.
-int NamedPipeConnect(const std::string &pipe_name, std::chrono::milliseconds timeout);
+// missing_timeout (default: timeout) bounds the wait while no such pipe exists.
+int NamedPipeConnect(const std::string &pipe_name, std::chrono::milliseconds timeout,
+                     std::optional<std::chrono::milliseconds> missing_timeout = std::nullopt);
 
 // SubProcess wrapping a connected named-pipe fd. Both stdin and stdout reference
 // the same duplex pipe, so FunctionConnection's writes (GetStdinFd) and reads

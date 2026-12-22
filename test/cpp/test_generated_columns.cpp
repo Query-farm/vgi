@@ -103,7 +103,7 @@ TEST_CASE("Generated discovery rejects result mismatches cycles and unsupported 
 	                                                    Generated("g", vgi::type::Int64(), "\"a.b\" + 1")})));
 }
 
-TEST_CASE("Generated bindings retain builtin identity and reject changed session context",
+TEST_CASE("Generated bindings retain builtin identity under any session context",
           "[generated-column-contract]") {
 	DuckDB db(nullptr);
 	db.LoadStaticExtension<CoreFunctionsExtension>();
@@ -117,8 +117,7 @@ TEST_CASE("Generated bindings retain builtin identity and reject changed session
 	CHECK(function.GetQualifiedName().Catalog() == "system");
 	CHECK(function.GetQualifiedName().Schema() == "main");
 	REQUIRE_FALSE(con.Query("SET default_order='desc'")->HasError());
-	CHECK_THROWS_WITH(Import(*con.context, schema), Catch::Contains("evaluation context"));
-	REQUIRE_FALSE(con.Query("SET default_order='asc'")->HasError());
+	// Generated columns run locally, under the session's settings.
 	CHECK_NOTHROW(Import(*con.context, schema));
 	auto record = Generated("g", vgi::type::Int64(), "n * 2");
 	auto metadata = record.metadata;

@@ -106,7 +106,8 @@ clients can't disagree.
 | Linux with `$XDG_RUNTIME_DIR` set | `$XDG_RUNTIME_DIR/vgi-rpc/` | `launcher_state_dir` ATTACH option |
 | Linux without `$XDG_RUNTIME_DIR` | `$TMPDIR/vgi-rpc-$UID/` (or `/tmp/vgi-rpc-$UID/`) | same |
 | macOS | `$TMPDIR/vgi-rpc-$UID/` | same |
-| Windows / WASM | unsupported | — |
+| Windows | `%TEMP%\vgi-rpc` | same |
+| WASM | unsupported | — |
 
 ### Files per worker
 

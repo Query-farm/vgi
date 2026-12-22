@@ -1,0 +1,34 @@
+# name: test/sql/integration/launcher/idle_relaunch.test
+# description: a launch: worker that has idled out is relaunched by the next query, under the same options
+# group: [vgi_integration_launcher]
+
+require-env VGI_TEST_WORKER
+
+require vgi
+
+require-env VGI_REQUIRE_LAUNCHER_TRANSPORT
+
+# --threaded alone keeps this launch: argv, and so its cache entry, to this file.
+statement ok
+ATTACH 'example' AS idle (TYPE vgi, LOCATION '{VGI_TEST_WORKER} --threaded', launcher_idle_timeout 1);
+
+query I
+SELECT idle.double(21);
+----
+42
+
+sleep 4 seconds
+
+query I
+SELECT idle.double(4);
+----
+8
+
+# The relaunched worker's options are pinned again.
+statement error
+ATTACH 'example' AS idle2 (TYPE vgi, LOCATION '{VGI_TEST_WORKER} --threaded', launcher_idle_timeout 2);
+----
+already attached with launcher overrides
+
+statement ok
+DETACH idle;

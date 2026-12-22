@@ -1049,6 +1049,14 @@ test_settings:
 	cmake --build build/release --target vgi_settings_tests
 	./build/release/extension/vgi/vgi_settings_tests
 
+# Configure with -DBUILD_VGI_CATALOG_TESTS=ON. Leaves out the cases that need a
+# worker or schema corpus named by an environment variable; to run those, set it and
+# run vgi_catalog_tests with the case's tag.
+.PHONY: test_catalog
+test_catalog:
+	cmake --build build/release --target vgi_catalog_tests
+	./build/release/extension/vgi/vgi_catalog_tests "~[generated-column-corpus]~[projection-native-copy]~[repeatability-native]~[column-metadata-corpus]~[column-metadata-native]~[macro-family-native]"
+
 # Configure with BUILD_VGI_CANCEL_DISPATCHER_TESTS=1 (or BUILD_VGI_UNIT_TESTS),
 # then run the cancel dispatcher's worker-start and shutdown tests.
 test_cancel_dispatcher:

@@ -43,8 +43,7 @@
 #include "vgi_unix_socket_worker.hpp"
 #elif defined(_WIN32)
 // Windows: launch:/unix:// rendezvous uses Windows named pipes instead of AF_UNIX.
-#include "vgi_launcher.hpp"
-#include "vgi_launcher_internal.hpp"
+#include "vgi_launcher_cache.hpp"
 #include "vgi_named_pipe.hpp"
 #endif
 
@@ -1932,23 +1931,15 @@ CreateFunctionConnection(const std::string &worker_path, const std::string &func
 		                                            attach_opaque_data, transaction_opaque_data, context, function_type,
 		                                            global_execution_id, worker_debug, settings, required_secrets);
 #elif defined(_WIN32)
-		// Named pipes: unix:// connects to an out-of-band worker; launch: spawns
-		// or reuses one via the named-pipe launcher.
-		std::string pipe_name;
-		if (IsUnixLocation(worker_path)) {
-			pipe_name = StripUnixScheme(worker_path);
-		} else {
-			LaunchConfig cfg;
-			cfg.worker_argv = launcher::ParseLaunchArgv(StripLaunchScheme(worker_path));
-			if (attach_params && attach_params->launcher_idle_timeout_seconds().has_value()) {
-				cfg.idle_timeout = std::chrono::seconds(*attach_params->launcher_idle_timeout_seconds());
-			}
-			if (attach_params && attach_params->launcher_state_dir().has_value()) {
-				cfg.state_dir_override = *attach_params->launcher_state_dir();
-			}
-			pipe_name = Launch(cfg);
+		// As on POSIX, over a named pipe.
+		LaunchOverrides overrides;
+		if (attach_params && attach_params->launcher_idle_timeout_seconds().has_value()) {
+			overrides.idle_timeout = std::chrono::seconds(*attach_params->launcher_idle_timeout_seconds());
 		}
-		int fd = NamedPipeConnect(pipe_name, std::chrono::seconds(10));
+		if (attach_params && attach_params->launcher_state_dir().has_value()) {
+			overrides.state_dir = *attach_params->launcher_state_dir();
+		}
+		int fd = ResolveAndConnectNamedPipe(worker_path, std::chrono::seconds(10), overrides);
 		auto worker = std::make_unique<NamedPipeWorker>(fd);
 		return std::make_unique<FunctionConnection>(std::move(worker), worker_path, function_name, arguments,
 		                                            attach_opaque_data, transaction_opaque_data, context, function_type,

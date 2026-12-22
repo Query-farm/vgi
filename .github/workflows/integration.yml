@@ -147,7 +147,7 @@ jobs:
         # The packaged SDK runner ships unittest alone, so it must not depend on
         # libhaybarn.so (rc10 engine option; the shell already links statically).
         env:
-          EXT_FLAGS: -DHAYBARN_STATIC_UNITTEST=1
+          EXT_FLAGS: -DHAYBARN_STATIC_UNITTEST=1 -DBUILD_VGI_CATALOG_TESTS=ON
           # Also builds vgi_http_interrupt_tests (make test_http_interrupt).
           BUILD_VGI_HTTP_INTERRUPT_TESTS: "1"
         run: make release
@@ -176,6 +176,9 @@ jobs:
 
       - name: Run settings validation and cache ownership tests
         run: make test_settings
+
+      - name: Run catalog metadata tests
+        run: make test_catalog
 
       # HTTP interrupts, secret-free parameters and the external-location
       # client, including the storage transfer timeouts against a local server
@@ -303,6 +306,15 @@ jobs:
             --allow-skip 'require-env-not VGI_ENGINE_DELETE_RETURNING_VIRTUAL_COLUMNS' \
             "test/sql/integration/*" \
             "test/sql/engine_features/*"
+
+      # A bare command, so every connection may be a new worker process: writes and
+      # the reads after them must not depend on reaching the same one.
+      - name: Run the write contract tests with spawned workers
+        env:
+          VGI_TEST_WORKER: uv run --project /tmp/vgi-python vgi-fixture-worker
+        run: |
+          export VGI_WRITE_CONTRACT_WORKER="uv run --project /tmp/vgi-python python $PWD/test/support/write_contract_worker.py"
+          python3 scripts/run_tests.py -j 2 --min-executed 8 "test/sql/integration/write_contract/*"
 
       # Protocol version negotiation v1 (docs/protocol_versions.md): attach at the
       # negotiated version, and a worker advertising vgi.v3 3.3-3.3 (the

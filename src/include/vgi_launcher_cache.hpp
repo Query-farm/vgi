@@ -2,7 +2,8 @@
 //
 // Per-DuckDB-process cache of resolved launcher socket paths, so only the first
 // RPC for a `launch:` LOCATION pays the discover-or-spawn cost (probe → flock →
-// maybe spawn → wait for UNIX:<path>); later calls connect AF_UNIX directly.
+// maybe spawn → wait for UNIX:<path>); later calls connect directly. On Windows
+// the "socket path" is a named pipe.
 
 #pragma once
 
@@ -55,10 +56,16 @@ void ClearLauncherSocketCache();
 // timeouts. The 10s default absorbs GIL contention and accept-queue delays
 // under burst load. Throws ``IOException`` on the second consecutive connect
 // failure or ``BinderException`` on override mismatch.
+#if VGI_POSIX_TRANSPORT
 UnixSocket ResolveAndConnect(
     const std::string &location,
     std::chrono::milliseconds connect_timeout = std::chrono::seconds(10),
     const LaunchOverrides &overrides = {});
+#elif defined(_WIN32)
+// The same over a named pipe; returns a CRT fd the caller owns (NamedPipeConnect).
+int ResolveAndConnectNamedPipe(const std::string &location, std::chrono::milliseconds connect_timeout,
+                               const LaunchOverrides &overrides);
+#endif
 
 } // namespace vgi
 } // namespace duckdb

@@ -45,7 +45,7 @@ Resolved per-user, never shared across UIDs:
 | Linux with `$XDG_RUNTIME_DIR` set | `$XDG_RUNTIME_DIR/vgi-rpc/` |
 | Linux without `$XDG_RUNTIME_DIR` | `$TMPDIR/vgi-rpc-$EUID/` (or `/tmp/vgi-rpc-$EUID/`) |
 | macOS | `$TMPDIR/vgi-rpc-$EUID/` |
-| Windows | currently unsupported — POSIX-only POC |
+| Windows | `%TEMP%\vgi-rpc` (see *Platform: Windows*) |
 
 The directory is created mode `0700`; a launcher refuses to operate if it
 exists with `st_uid != geteuid()`.

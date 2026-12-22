@@ -1,12 +1,12 @@
 // © Copyright 2025, 2026 Query Farm LLC - https://query.farm
 //
-// POSIX-only (fork/exec + AF_UNIX); empty under emscripten. The dispatch sites
-// in vgi_function_connection / vgi_unary_rpc gate on the same macro and report
-// launch:/unix:// as unsupported in a WASM build.
+// AF_UNIX sockets on POSIX, named pipes on Windows; empty under emscripten. The
+// dispatch sites in vgi_function_connection / vgi_unary_rpc gate on the same macros
+// and report launch:/unix:// as unsupported in a WASM build.
 
 #include "vgi_platform.hpp"
 
-#if VGI_POSIX_TRANSPORT
+#if VGI_SUBPROCESS_TRANSPORT
 
 #include "vgi_launcher_cache.hpp"
 #include "vgi_hosted_protocols.hpp"
@@ -15,6 +15,7 @@
 #include "duckdb/common/exception/binder_exception.hpp"
 #include "vgi_launcher.hpp"
 #include "vgi_launcher_internal.hpp"
+#include "vgi_named_pipe.hpp"
 #include "vgi_transport.hpp"
 
 #include <mutex>
@@ -134,6 +135,7 @@ void ClearLauncherSocketCache() {
 	g_cache.clear();
 }
 
+#if VGI_POSIX_TRANSPORT
 UnixSocket ResolveAndConnect(const std::string &location,
                               std::chrono::milliseconds connect_timeout,
                               const LaunchOverrides &overrides) {
@@ -148,8 +150,27 @@ UnixSocket ResolveAndConnect(const std::string &location,
 		return UnixSocket::Connect(sock_path, connect_timeout);
 	}
 }
+#else
+int ResolveAndConnectNamedPipe(const std::string &location, std::chrono::milliseconds connect_timeout,
+                               const LaunchOverrides &overrides) {
+	if (IsUnixLocation(location)) {
+		// Managed out-of-band, so there is nothing to relaunch: wait for it to listen.
+		return NamedPipeConnect(StripUnixScheme(location), connect_timeout);
+	}
+	auto pipe_name = ResolveLauncherSocketPath(location, overrides);
+	try {
+		// A launched worker is already listening. Its pipe can be missing for an
+		// instant between two clients; missing for longer, the worker has idled out.
+		return NamedPipeConnect(pipe_name, connect_timeout, std::chrono::milliseconds(250));
+	} catch (const IOException &) {
+		InvalidateLauncherSocketCache(location);
+		pipe_name = ResolveLauncherSocketPath(location, overrides);
+		return NamedPipeConnect(pipe_name, connect_timeout);
+	}
+}
+#endif
 
 } // namespace vgi
 } // namespace duckdb
 
-#endif // VGI_POSIX_TRANSPORT
+#endif // VGI_SUBPROCESS_TRANSPORT

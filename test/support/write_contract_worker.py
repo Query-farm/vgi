@@ -33,8 +33,8 @@ Flags break the worker on purpose:
                            instead of ``TableCreateResponse(created: bool not null)``.
 
 State (logs' rows, sink_delete's counters) is shared by the worker processes
-of one DuckDB process: a JSON file named after the parent process id in
-$TMPDIR. On stdio the extension may run a statement's RPCs on several pooled
+of one DuckDB process: a JSON file in $TMPDIR named after the process that
+started them, looking past the shell and `uv run` in between. On stdio the extension may run a statement's RPCs on several pooled
 worker processes (children of the unittest process); a ``launch:`` worker's
 parent is its launcher, so there the state lives as long as the launcher.
 
@@ -46,6 +46,7 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import subprocess
 import sys
 import tempfile
 from collections.abc import Callable, Iterator
@@ -93,7 +94,21 @@ AMOUNTS = pa.schema(
     ]
 )
 
-_STATE_PATH = os.path.join(tempfile.gettempdir(), f"vgi-wcfix-state-{os.getppid()}.json")
+
+def _owner() -> str:
+    """The process that started this worker: its pid and start time, as pids are reused."""
+    pid = os.getppid()
+    while True:
+        fields = subprocess.run(
+            ["ps", "-o", "ppid=,lstart=,comm=", "-p", str(pid)], capture_output=True, text=True, check=True
+        ).stdout.split(None, 6)
+        parent, started, command = int(fields[0]), "-".join(fields[1:6]), os.path.basename(fields[6].strip())
+        if command not in ("uv", "sh", "bash", "dash", "env"):
+            return f"{pid}-{started.replace(':', '')}"
+        pid = parent
+
+
+_STATE_PATH = os.path.join(tempfile.gettempdir(), f"vgi-wcfix-state-{_owner()}.json")
 
 
 @contextmanager

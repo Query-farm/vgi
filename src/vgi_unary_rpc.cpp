@@ -30,8 +30,7 @@
 #include "vgi_unix_socket_worker.hpp"
 #elif defined(_WIN32)
 // Windows: launch:/unix:// rendezvous uses Windows named pipes instead of AF_UNIX.
-#include "vgi_launcher.hpp"
-#include "vgi_launcher_internal.hpp"
+#include "vgi_launcher_cache.hpp"
 #include "vgi_named_pipe.hpp"
 #endif
 #include "vgi_worker_pool.hpp"
@@ -379,23 +378,15 @@ UnaryResponseResult InvokeUnaryRpcOnTransport(const UnaryRpcOptions &opts, const
 		auto *log_ctx = opts.enable_logging ? &opts.context : nullptr;
 		return ReadUnaryResponse(worker.GetStdoutFd(), log_ctx, opts.worker_path, /*pid=*/-1);
 #elif defined(_WIN32)
-		// Windows: launch:/unix:// over a Windows named pipe. unix:// connects to
-		// an out-of-band worker; launch: spawns (or reuses) one via the launcher.
-		std::string pipe_name;
-		if (IsUnixLocation(opts.worker_path)) {
-			pipe_name = StripUnixScheme(opts.worker_path);
-		} else {
-			LaunchConfig cfg;
-			cfg.worker_argv = launcher::ParseLaunchArgv(StripLaunchScheme(opts.worker_path));
-			if (opts.launcher_idle_timeout.has_value()) {
-				cfg.idle_timeout = *opts.launcher_idle_timeout;
-			}
-			if (opts.launcher_state_dir.has_value()) {
-				cfg.state_dir_override = *opts.launcher_state_dir;
-			}
-			pipe_name = Launch(cfg);
+		// As on POSIX, over a named pipe.
+		LaunchOverrides overrides;
+		if (opts.launcher_idle_timeout.has_value()) {
+			overrides.idle_timeout = *opts.launcher_idle_timeout;
 		}
-		NamedPipeWorker worker(NamedPipeConnect(pipe_name, std::chrono::seconds(10)));
+		if (opts.launcher_state_dir.has_value()) {
+			overrides.state_dir = *opts.launcher_state_dir;
+		}
+		NamedPipeWorker worker(ResolveAndConnectNamedPipe(opts.worker_path, std::chrono::seconds(10), overrides));
 		if (params) {
 			WriteRpcRequest(worker.GetStdinFd(), method_name, params, /*extra_metadata=*/nullptr, opts.protocol,
 			                &opts.context);
