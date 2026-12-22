@@ -158,6 +158,19 @@ private:
 		bool IsStale() const;
 	};
 	mutable StatsCache stats_cache_;
+	// Set once this client has written the table: the statistics that came
+	// inline with its metadata no longer describe it. Guarded by stats_cache_.mutex.
+	mutable bool inline_stats_stale_ = false;
+	// Resolved through AT (...): the statistics RPC names no version, so it
+	// would describe the live table.
+	bool point_in_time_ = false;
+
+public:
+	void SetPointInTime() {
+		point_in_time_ = true;
+	}
+	//! Forget cached column statistics after a write through this client.
+	void InvalidateStatistics() const;
 };
 
 } // namespace duckdb

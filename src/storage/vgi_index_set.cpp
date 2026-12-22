@@ -21,7 +21,6 @@ void VgiIndexSet::LoadEntries(ClientContext &context, const std::lock_guard<std:
 	auto &transaction = VgiTransaction::Get(context, catalog_);
 	vgi::CatalogRpcContext rpc {owner.attach_parameters(), attachment->attach_opaque_data,
 	                            transaction.GetTransactionOpaqueData()};
-	const auto generation = Generation();
 	vector<unique_ptr<VgiIndexEntry>> pending;
 	case_insensitive_set_t names;
 	for (const auto &index : schema_.TakeIndexes(rpc, context)) {
@@ -44,11 +43,9 @@ void VgiIndexSet::LoadEntries(ClientContext &context, const std::lock_guard<std:
 		pending.push_back(make_uniq<VgiIndexEntry>(catalog_, schema_, info, index));
 	}
 	std::lock_guard<std::mutex> lock(entry_lock_);
-	if (generation != Generation())
-		throw IOException("Index catalog changed during discovery; retry the statement");
 	for (auto &entry : pending) {
 		if (GetEntries().find(entry->name.GetIdentifierName()) == GetEntries().end())
-			CreateEntryLocked(std::move(entry));
+			PublishLoadedLocked(std::move(entry));
 	}
 }
 } // namespace duckdb

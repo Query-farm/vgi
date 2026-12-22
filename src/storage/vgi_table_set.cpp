@@ -49,7 +49,7 @@ void VgiTableSet::LoadEntries(ClientContext &context, const std::lock_guard<std:
 		auto table_entry = make_uniq<VgiTableEntry>(catalog_, schema_, create_info, table_info);
 		{
 			std::lock_guard<std::mutex> entry_lk(entry_lock_);
-			CreateEntryLocked(std::move(table_entry));
+			PublishLoadedLocked(std::move(table_entry));
 		}
 	}
 }
@@ -59,6 +59,22 @@ void VgiTableSet::LoadEntries(ClientContext &context, const std::lock_guard<std:
 // generation_; publishing only if it is unchanged keeps a table dropped during
 // the RPC from being resurrected.
 optional_ptr<CatalogEntry> VgiTableSet::GetEntry(ClientContext &context, const std::string &name) {
+	// A lookup that raced another change says nothing about whether the table
+	// exists: publishing any other entry also bumps generation_. Look again.
+	// Every retry means some other thread made progress.
+	while (true) {
+		if (context.IsInterrupted()) {
+			throw InterruptException();
+		}
+		bool raced = false;
+		auto entry = GetEntryOnce(context, name, raced);
+		if (!raced) {
+			return entry;
+		}
+	}
+}
+
+optional_ptr<CatalogEntry> VgiTableSet::GetEntryOnce(ClientContext &context, const std::string &name, bool &raced) {
 	auto rpc_start = std::chrono::steady_clock::now();
 	uint64_t pre_gen;
 	std::string qualifier = schema_.name.GetIdentifierName() + "." + name;
@@ -199,6 +215,7 @@ optional_ptr<CatalogEntry> VgiTableSet::GetEntry(ClientContext &context, const s
 		std::lock_guard<std::mutex> lock(entry_lock_);
 		if (generation_.load(std::memory_order_acquire) != pre_gen) {
 			pub_outcome = "generation_raced";
+			raced = true;
 		} else {
 			auto it = GetEntries().find(name);
 			if (it != GetEntries().end()) {
@@ -275,6 +292,8 @@ optional_ptr<CatalogEntry> VgiTableSet::GetEntry(ClientContext &context, const E
 	vgi::RequireNativeConstraintRead(*catalog_.Cast<VgiCatalog>().attach_result(), table_info);
 	auto create_info = vgi::CreateTableInfoFromVgiTable(context, table_info, schema_.name.GetIdentifierName());
 	auto table_entry = make_uniq<VgiTableEntry>(catalog_, schema_, create_info, table_info);
+
+	table_entry->SetPointInTime();
 
 	// Owned by the transaction: lives for the query, freed at transaction end.
 	auto &transaction = VgiTransaction::Get(context, catalog_);

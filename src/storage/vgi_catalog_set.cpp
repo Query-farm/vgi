@@ -120,11 +120,25 @@ void VgiCatalogSet::EnsureLoaded(ClientContext &context, bool honor_empty_hint) 
 			return;
 		}
 	}
-	LoadEntries(context, load_lk);
-	{
-		std::lock_guard<std::mutex> entry_lk(entry_lock_);
-		is_loaded_ = true;
-		loaded_by_empty_hint_ = false;
+	while (true) {
+		{
+			std::lock_guard<std::mutex> entry_lk(entry_lock_);
+			load_epoch_ = invalidation_epoch_;
+		}
+		LoadEntries(context, load_lk);
+		{
+			std::lock_guard<std::mutex> entry_lk(entry_lock_);
+			if (load_epoch_ == invalidation_epoch_) {
+				is_loaded_ = true;
+				loaded_by_empty_hint_ = false;
+				return;
+			}
+		}
+		// Invalidated meanwhile: the listing may be out of date. Every retry
+		// means another change was made.
+		if (context.IsInterrupted()) {
+			throw InterruptException();
+		}
 	}
 }
 
@@ -190,6 +204,9 @@ optional_ptr<CatalogEntry> VgiCatalogSet::GetEntry(ClientContext &context, const
 
 void VgiCatalogSet::AddHiddenEntry(unique_ptr<CatalogEntry> entry) {
 	std::lock_guard<std::mutex> lock(entry_lock_);
+	if (load_epoch_ != invalidation_epoch_) {
+		return; // see PublishLoadedLocked
+	}
 	// Same first-wins rule as CreateEntryLocked: a bound statement may hold a
 	// raw pointer to the existing entry.
 	auto key = entry->name.GetIdentifierName();
@@ -238,12 +255,19 @@ void VgiCatalogSet::CreateEntryLocked(unique_ptr<CatalogEntry> entry) {
 	generation_.fetch_add(1, std::memory_order_release);
 }
 
+void VgiCatalogSet::PublishLoadedLocked(unique_ptr<CatalogEntry> entry) {
+	if (load_epoch_ == invalidation_epoch_) {
+		CreateEntryLocked(std::move(entry));
+	}
+}
+
 void VgiCatalogSet::DropEntry(const std::string &name) {
 	std::lock_guard<std::mutex> lock(entry_lock_);
 	entries_.erase(name);
 	missing_entries_.clear();
 	// Even an uncached name may have a lookup in flight.
 	generation_.fetch_add(1, std::memory_order_release);
+	invalidation_epoch_++;
 }
 
 void VgiCatalogSet::Scan(ClientContext &context, const std::function<void(CatalogEntry &)> &callback) {
@@ -269,6 +293,7 @@ void VgiCatalogSet::ClearEntries() {
 	}
 	std::lock_guard<std::mutex> lock(entry_lock_);
 	generation_.fetch_add(1, std::memory_order_release);
+	invalidation_epoch_++;
 	entries_.clear();
 	hidden_entries_.clear();
 	missing_entries_.clear();
@@ -302,6 +327,7 @@ std::vector<unique_ptr<CatalogEntry>> VgiCatalogSet::HarvestEntries() {
 	is_loaded_ = false;
 	loaded_by_empty_hint_ = false;
 	generation_.fetch_add(1, std::memory_order_release);
+	invalidation_epoch_++;
 	return harvested;
 }
 
@@ -319,6 +345,7 @@ unique_ptr<CatalogEntry> VgiCatalogSet::HarvestEntry(const std::string &name) {
 	// been cached as missing. Clear all misses, even if the old name is absent.
 	missing_entries_.clear();
 	generation_.fetch_add(1, std::memory_order_release);
+	invalidation_epoch_++;
 	auto it = entries_.find(name);
 	if (it == entries_.end()) {
 		return nullptr;

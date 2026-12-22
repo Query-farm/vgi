@@ -16,6 +16,8 @@ public:
 
 	// Hides VgiCatalogSet::GetEntry: loads a single table on demand.
 	optional_ptr<CatalogEntry> GetEntry(ClientContext &context, const std::string &name);
+	//! One attempt; `raced` means the set changed meanwhile and the null result is no answer.
+	optional_ptr<CatalogEntry> GetEntryOnce(ClientContext &context, const std::string &name, bool &raced);
 
 	// AT clause (time travel): fetched per call, owned by the transaction, not cached.
 	optional_ptr<CatalogEntry> GetEntry(ClientContext &context, const EntryLookupInfo &lookup_info);

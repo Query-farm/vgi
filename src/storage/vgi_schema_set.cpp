@@ -49,7 +49,7 @@ void VgiSchemaSet::LoadEntries(ClientContext &context, const std::lock_guard<std
 			auto seed = std::make_shared<const vgi::VgiSchemaContents>(std::move(contents));
 			auto schema_entry = make_uniq<VgiSchemaEntry>(catalog_, info, std::move(seed));
 			std::lock_guard<std::mutex> entry_lk(entry_lock_);
-			CreateEntryLocked(std::move(schema_entry));
+			PublishLoadedLocked(std::move(schema_entry));
 		}
 		return;
 	}
@@ -65,7 +65,7 @@ void VgiSchemaSet::LoadEntries(ClientContext &context, const std::lock_guard<std
 		}
 		auto schema_entry = make_uniq<VgiSchemaEntry>(catalog_, info, schema_info);
 		std::lock_guard<std::mutex> entry_lk(entry_lock_);
-		CreateEntryLocked(std::move(schema_entry));
+		PublishLoadedLocked(std::move(schema_entry));
 	}
 }
 

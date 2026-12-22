@@ -132,7 +132,7 @@ void VgiMacroSet::LoadEntries(ClientContext &context, const std::lock_guard<std:
 	// In particular an invalid later overload cannot install its first member.
 	std::lock_guard<std::mutex> lock(entry_lock_);
 	for (auto &entry : pending)
-		CreateEntryLocked(std::move(entry));
+		PublishLoadedLocked(std::move(entry));
 }
 
 optional_ptr<CatalogEntry> VgiMacroSet::GetEntry(ClientContext &context, const std::string &name) {

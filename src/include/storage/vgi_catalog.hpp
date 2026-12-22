@@ -11,6 +11,7 @@
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/common/enums/access_mode.hpp"
 
+#include "storage/vgi_entry_graveyard.hpp"
 #include "storage/vgi_object_counts.hpp"
 #include "storage/vgi_schema_set.hpp"
 #include "vgi_catalog_metadata.hpp"
@@ -77,9 +78,9 @@ public:
 	std::string GetDBPath() override;
 
 	/// Drop the cached entries and this catalog's result-cache entries. By
-	/// default the schema entries move to the bounded graveyard, so raw
-	/// CatalogEntry* pointers held by bound statements stay valid. force=true
-	/// (vgi_clear_cache()) also purges the graveyard; bound queries may break.
+	/// default the schema entries move to the graveyard (vgi_entry_graveyard.hpp),
+	/// so raw CatalogEntry* pointers held by bound statements stay valid.
+	/// force=true (vgi_clear_cache()) also frees what no transaction can still use.
 	void ClearCache(bool force = false);
 
 	/// Move entries a child set harvested (DDL on one table/view) into the
@@ -173,16 +174,9 @@ private:
 	/// Dropped by ClearCache (DDL), since it predates the change.
 	std::shared_ptr<vgi::VgiCatalogContents> pending_contents_;
 
-	/// Deferred-drop graveyard (see ClearCache). Holds at most kGraveyardLimit
-	/// entries; beyond that the oldest are destroyed (TrimGraveyardLocked) and
-	/// counted in graveyard_drops_since_last_log_ until the next stderr report.
-	mutable std::mutex graveyard_mutex_;
-	std::vector<unique_ptr<CatalogEntry>> deferred_dropped_entries_;
-	size_t graveyard_drops_since_last_log_ = 0;
-	bool graveyard_overflow_logged_ = false;
-	static constexpr size_t kGraveyardLimit = 1024;
-	/// Caller holds graveyard_mutex_.
-	void TrimGraveyardLocked();
+	/// Dropped entries that transactions may still point at. Shared: a session's
+	/// pin can outlive the catalog.
+	std::shared_ptr<VgiEntryGraveyard> graveyard_ = std::make_shared<VgiEntryGraveyard>();
 };
 
 } // namespace duckdb

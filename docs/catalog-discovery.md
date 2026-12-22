@@ -13,7 +13,7 @@ The optional named arguments are:
 | --- | --- |
 | `bearer_token` | Static bearer credential; a rejected token fails without interactive sign-in. |
 | `oauth_refresh_token` | Seeds the existing OAuth refresh flow. Mutually exclusive with `bearer_token`. |
-| `oauth_profile` | OAuth session profile, default `default` because discovery has no attached alias. Use the same explicit profile on discovery and `ATTACH` to share a session. Session keys also bind the issuer, client and resource. |
+| `oauth_profile` | OAuth session profile, default `default` because discovery has no attached alias. Use the same explicit profile on discovery and `ATTACH` to share a session. Session keys also bind the issuer, client, resource, the server's own origin and the token endpoint, so a server that repeats another's metadata cannot obtain its session. An explicit `oauth_refresh_token` always gets its own session; a call without one joins a session already started on that server in the same process. |
 | `oauth_cache` | `auto`, `persistent`, `memory` or `none`; defaults to the `vgi_oauth_cache` setting. |
 
 Without explicit credentials, an OAuth challenge can use an existing profile

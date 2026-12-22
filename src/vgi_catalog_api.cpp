@@ -1900,29 +1900,52 @@ static unique_ptr<BaseStatistics> BuildColumnStatistics(
 		}
 	};
 
-	BaseStatistics result = !min_val.IsNull()
-	    ? BaseStatistics::FromConstant(cast_value(min_val))
-	    : BaseStatistics::FromConstant(cast_value(max_val));
-
-	if (!min_val.IsNull() && !max_val.IsNull()) {
+	// The bounds say nothing beyond themselves: FromConstant would also claim the
+	// constant's own length and ASCII-ness for the whole column, and a lone bound
+	// as both min and max. So numeric and string columns start from "unknown" and
+	// take only what the worker reported.
+	const auto stats_type = BaseStatistics::GetStatsType(duck_type);
+	BaseStatistics result = BaseStatistics::CreateUnknown(duck_type);
+	if (stats_type == StatisticsType::NUMERIC_STATS) {
+		if (!min_val.IsNull()) {
+			NumericStats::SetMin(result, cast_value(min_val));
+		}
+		if (!max_val.IsNull()) {
+			NumericStats::SetMax(result, cast_value(max_val));
+		}
+	} else if (stats_type == StatisticsType::STRING_STATS) {
+		if (has_contains_unicode && !contains_unicode) {
+			// The engine's only "ASCII" base without a length claim: the empty
+			// string's stats have a minimum length of 0 and no total length.
+			result = BaseStatistics::FromConstant(Value("").WithType(duck_type));
+			StringStats::ResetMaxStringLength(result);
+			StringStats::SetMin(result, string_t(), StringStatsType::NO_STATS);
+			StringStats::SetMax(result, string_t(), StringStatsType::NO_STATS);
+		}
+		auto min_string = min_val.IsNull() ? string() : StringValue::Get(cast_value(min_val));
+		auto max_string = max_val.IsNull() ? string() : StringValue::Get(cast_value(max_val));
+		// A column that is an ENUM on the worker has its bounds in enum order.
+		if (!min_val.IsNull() && !max_val.IsNull() && max_string < min_string) {
+			std::swap(min_string, max_string);
+		}
+		if (!min_val.IsNull()) {
+			StringStats::SetMin(result, string_t(min_string), StringStatsType::EXACT_STATS);
+		}
+		if (!max_val.IsNull()) {
+			StringStats::SetMax(result, string_t(max_string), StringStatsType::EXACT_STATS);
+		}
+	} else if (!min_val.IsNull() && !max_val.IsNull()) {
+		result = BaseStatistics::FromConstant(cast_value(min_val));
 		result.Merge(BaseStatistics::FromConstant(cast_value(max_val)));
 	}
 
-	// FromConstant of a non-null value sets CANNOT_HAVE_NULL; widen as reported.
-	if (has_null) {
-		result.SetHasNull();
-	}
-	if (has_not_null) {
-		result.SetHasNoNull();
-	}
-	// FromConstant sets distinct_count = 1; DuckDB treats 0 as unknown.
+	result.Set(StatsInfo::CAN_HAVE_VALID_VALUES);
+	result.Set(has_null ? StatsInfo::CAN_HAVE_NULL_VALUES : StatsInfo::CANNOT_HAVE_NULL_VALUES);
+	// DuckDB treats 0 as unknown.
 	result.SetDistinctCount(distinct_count >= 0 ? static_cast<idx_t>(distinct_count) : 0);
 
 	// StringStats on another stats type reads the wrong union member (UB).
 	if (result.GetStatsType() == StatisticsType::STRING_STATS) {
-		if (has_contains_unicode && contains_unicode) {
-			StringStats::SetContainsUnicode(result);
-		}
 		if (has_max_string_length) {
 			StringStats::SetMaxStringLength(result, static_cast<uint32_t>(max_string_length));
 		}

@@ -1,0 +1,31 @@
+# name: test/sql/integration/table/concurrent_first_lookup.test
+# description: Two connections first looking up different tables of one schema both find theirs
+# group: [vgi_integration_table]
+
+require-env VGI_TEST_WORKER
+
+require vgi
+
+# For an http:// worker.
+require httpfs
+
+# Every lookup is its own RPC.
+statement ok
+SET GLOBAL vgi_eager_load_threshold = MAP {'table': 0};
+
+statement ok
+SET GLOBAL vgi_catalog_contents = false;
+
+loop round 0 5
+
+statement ok
+ATTACH 'example' AS race${round} (TYPE vgi, LOCATION '${VGI_TEST_WORKER}');
+
+concurrentforeach table departments products colors employees projects
+
+statement ok
+SELECT count(*) FROM race${round}.data.${table};
+
+endloop
+
+endloop

@@ -40,7 +40,8 @@ public:
 	// read, so they are absent from duckdb_functions()/autocomplete and SQL cannot
 	// call them, even fully qualified. Only GetHiddenEntry() reaches them, to
 	// resolve the functions a table descriptor names (vgi_table_function_resolver.hpp).
-	// AddHiddenEntry() takes entry_lock_ itself.
+	// AddHiddenEntry() takes entry_lock_ itself; for LoadEntries() only (see
+	// PublishLoadedLocked).
 	void AddHiddenEntry(unique_ptr<CatalogEntry> entry);
 	// The hidden entry called `name`, loading the set if necessary. Unlike
 	// GetEntry(), a worker's zero estimated count for this kind does not skip
@@ -56,9 +57,8 @@ public:
 	void ClearEntries();
 
 	// Move all cached entries out and reset is_loaded_. Callers hand them to
-	// VgiCatalog's deferred-drop graveyard, which keeps pointers held by bound
-	// queries alive (bounded: kGraveyardLimit, oldest evicted first) until the
-	// catalog is destroyed or vgi_clear_cache() purges it.
+	// VgiCatalog's graveyard, which keeps them alive for as long as a running
+	// transaction may point at them (vgi_entry_graveyard.hpp).
 	std::vector<unique_ptr<CatalogEntry>> HarvestEntries();
 
 	// Move a single named entry out and mark the listing incomplete; returns
@@ -96,6 +96,12 @@ protected:
 	// walks (observed as WASM hangs).
 	virtual void LoadEntries(ClientContext &context,
 	                          const std::lock_guard<std::mutex> &_load_lock) = 0;
+
+	// CreateEntryLocked() for LoadEntries(): discards the entry if the set was
+	// invalidated (DDL, cache clear) after the load began, because the listing it
+	// comes from may predate the change. EnsureLoaded() then loads again. Caller
+	// holds entry_lock_.
+	void PublishLoadedLocked(unique_ptr<CatalogEntry> entry);
 
 	// Single-flight load: the first caller runs LoadEntries under load_lock_;
 	// concurrent callers wait on load_lock_ (without entry_lock_) and then see
@@ -161,6 +167,10 @@ protected:
 	bool loaded_by_empty_hint_ = false;
 	std::mutex entry_lock_;
 	std::atomic<uint64_t> generation_{0};
+	// Bumped only when entries are removed, unlike generation_. load_epoch_ is its
+	// value when the current load began. Both guarded by entry_lock_.
+	uint64_t invalidation_epoch_ = 0;
+	uint64_t load_epoch_ = 0;
 
 	// Eager-load gate, resolved lazily by ResolveEagerLoadParamsLocked so the hot
 	// path does no map lookups. estimated_count_ is the worker's reported

@@ -1,0 +1,21 @@
+# name: test/sql/integration/table/string_statistics_pruning.test
+# description: String statistics must not claim lengths or ASCII-ness the worker did not report
+# group: [vgi_integration_table]
+
+require-env VGI_TEST_WORKER
+
+require vgi
+
+# For an http:// worker.
+require httpfs
+
+statement ok
+ATTACH 'example' AS ex (TYPE vgi, LOCATION '${VGI_TEST_WORKER}');
+
+
+# min 'Accounting', max 'Sales', reported max length 20. The rows include 'HR',
+# shorter than either bound; the wire has no minimum length.
+query I
+SELECT name FROM ex.data.departments WHERE length(name) = 2;
+----
+HR

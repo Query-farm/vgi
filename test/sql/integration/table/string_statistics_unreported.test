@@ -1,0 +1,30 @@
+# name: test/sql/integration/table/string_statistics_unreported.test
+# description: Omitted max_string_length / contains_unicode mean unknown, not the bounds' own
+# group: [vgi_integration_table]
+
+require-env VGI_REGRESSION_WORKER
+
+require vgi
+
+# For an http:// worker.
+require httpfs
+
+statement ok
+ATTACH 'regress' AS r (TYPE vgi, LOCATION '${VGI_REGRESSION_WORKER}');
+
+
+query I
+SELECT count(*) FROM r.main.unknown_string_stats() WHERE contains(s, 'hello');
+----
+1
+
+query I
+SELECT count(*) FROM r.main.unknown_string_stats() WHERE starts_with(s, 'hello');
+----
+1
+
+query I
+SELECT length(s) FROM r.main.unknown_string_stats() WHERE s LIKE 'h_llo' ORDER BY s;
+----
+5
+5

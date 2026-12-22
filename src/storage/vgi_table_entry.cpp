@@ -91,6 +91,7 @@ unique_ptr<BaseStatistics> VgiTableEntry::GetStatistics(ClientContext &context, 
 	// Decide under the mutex whether this call fetches; the fetch itself runs
 	// unlocked (see StatsCache).
 	bool must_fetch = false;
+	bool use_inline = false;
 	bool concurrent_wait = false;
 	double wait_ms = 0.0;
 	auto qualifier = ParentSchema().name.GetIdentifierName() + "." + name.GetIdentifierName();
@@ -104,6 +105,10 @@ unique_ptr<BaseStatistics> VgiTableEntry::GetStatistics(ClientContext &context, 
 			wait_ms = std::chrono::duration<double, std::milli>(wait_end - wait_start).count();
 		}
 		if (stats_cache_.IsStale()) {
+			use_inline = table_info_.column_statistics.has_value() && !inline_stats_stale_;
+			if (!use_inline && point_in_time_) {
+				return nullptr;
+			}
 			stats_cache_.loading = true;
 			must_fetch = true;
 		}
@@ -113,7 +118,7 @@ unique_ptr<BaseStatistics> VgiTableEntry::GetStatistics(ClientContext &context, 
 	if (must_fetch) {
 		// Both loaders publish, clear `loading` and notify on every exit path.
 		auto fetch_start = std::chrono::steady_clock::now();
-		if (table_info_.column_statistics.has_value()) {
+		if (use_inline) {
 			PopulateStatsCacheFromInline(context);
 		} else {
 			FetchColumnStatistics(context);
@@ -142,6 +147,13 @@ unique_ptr<BaseStatistics> VgiTableEntry::GetStatistics(ClientContext &context, 
 		return it->second->ToUnique();
 	}
 	return nullptr;
+}
+
+void VgiTableEntry::InvalidateStatistics() const {
+	std::lock_guard<std::mutex> lk(stats_cache_.mutex);
+	stats_cache_.entries.clear();
+	stats_cache_.fetched = false;
+	inline_stats_stale_ = true;
 }
 
 bool VgiTableEntry::StatsCache::IsStale() const {

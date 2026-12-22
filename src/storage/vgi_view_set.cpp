@@ -213,7 +213,7 @@ void VgiViewSet::LoadEntries(ClientContext &context, const std::lock_guard<std::
 		}
 		{
 			std::lock_guard<std::mutex> __entry_lk(entry_lock_);
-			CreateEntryLocked(std::move(view_entry));
+			PublishLoadedLocked(std::move(view_entry));
 		}
 	}
 }

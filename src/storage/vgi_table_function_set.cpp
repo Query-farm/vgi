@@ -496,7 +496,7 @@ void VgiTableFunctionSet::LoadEntries(ClientContext &context, const std::lock_gu
 				AddHiddenEntry(std::move(function_entry));
 			} else {
 				std::lock_guard<std::mutex> __entry_lk(entry_lock_);
-				CreateEntryLocked(std::move(function_entry));
+				PublishLoadedLocked(std::move(function_entry));
 			}
 		}
 	};

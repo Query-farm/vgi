@@ -2,7 +2,9 @@
 #include "storage/vgi_catalog.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
 #include "vgi_engine_compat.hpp"
+#include "vgi_memo_arena.hpp"
 #include "vgi_result_cache.hpp"
+#include "vgi_table_function_impl.hpp"
 
 #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
 #include "duckdb/main/attached_database.hpp"
@@ -17,6 +19,7 @@
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/execution/operator/persistent/physical_merge_into.hpp"
+#include "duckdb/execution/operator/scan/physical_table_scan.hpp"
 #include "duckdb/planner/operator/logical_create_table.hpp"
 #include "duckdb/planner/operator/logical_delete.hpp"
 #include "duckdb/planner/operator/logical_insert.hpp"
@@ -112,7 +115,9 @@ VgiCatalog::VgiCatalog(AttachedDatabase &db_p, const std::string &internal_name,
 	}
 }
 
-VgiCatalog::~VgiCatalog() = default;
+VgiCatalog::~VgiCatalog() {
+	graveyard_->Close();
+}
 
 // Release the companion catalogs this attach referenced. Refcount-aware: a
 // companion shared with another attached VGI catalog stays until its last
@@ -184,6 +189,9 @@ optional_ptr<CatalogEntry> VgiCatalog::CreateSchema(CatalogTransaction transacti
 }
 
 VgiSchemaSet &VgiCatalog::SchemaSet(ClientContext &context) {
+	// Every lookup comes through here: keep what it finds alive until the
+	// transaction ends, whatever other sessions drop meanwhile.
+	VgiEntryGraveyard::PinForTransaction(graveyard_, context);
 	// Non-transactional and frozen metadata can use shared entries without
 	// starting a transaction (and another version probe).
 	if (!attach_result_ || !attach_result_->supports_transactions || attach_result_->catalog_version_frozen) {
@@ -215,11 +223,32 @@ optional_ptr<SchemaCatalogEntry> VgiCatalog::LookupSchema(CatalogTransaction tra
 	    });
 }
 
+//! Whether `plan` scans anything served by `worker_path`. Every VGI scan of the
+//! worker counts, not just the target by name: another attach alias, a view or a
+//! table function can read the same table.
+static bool ScansWorker(const PhysicalOperator &plan, const std::string &worker_path) {
+	if (plan.type == PhysicalOperatorType::TABLE_SCAN) {
+		auto *scan = dynamic_cast<const vgi::VgiTableFunctionBindData *>(plan.Cast<PhysicalTableScan>().bind_data.get());
+		if (scan && scan->worker_path() == worker_path) {
+			return true;
+		}
+	}
+	for (auto &child : plan.GetChildren()) {
+		if (ScansWorker(child.get(), worker_path)) {
+			return true;
+		}
+	}
+	return false;
+}
+
 PhysicalOperator &VgiCatalog::PlanCreateTableAs(ClientContext &context, PhysicalPlanGenerator &planner,
                                                 LogicalCreateTable &op, PhysicalOperator &plan) {
 	// CTAS: the table is created at execution time (inside the transaction),
-	// then the SELECT results are inserted.
-	auto &insert = planner.Make<VgiPhysicalInsert>(op, op.schema, std::move(op.info));
+	// then the SELECT results are inserted. A replace whose SELECT may read the
+	// table being replaced first collects the results, then does both.
+	const bool reads_replaced_table = op.info->Base().on_conflict == OnCreateConflict::REPLACE_ON_CONFLICT &&
+	                                  ScansWorker(plan, attach_parameters_->worker_path());
+	auto &insert = planner.Make<VgiPhysicalInsert>(op, op.schema, std::move(op.info), reads_replaced_table);
 	insert.children.push_back(plan);
 	return insert;
 }
@@ -511,6 +540,9 @@ void VgiCatalog::ClearCache(bool force) {
 		// identity's disk shard, so only its on-disk entries are dropped.
 		auto identity = vgi::BuildCatalogIdentityScope(attach_parameters_->catalog_name(), attach_parameters_->auth());
 		vgi::GetResultCache(GetDatabase()).FlushCatalog(attach_parameters_->catalog_name(), identity);
+		// Per-value memo arenas carry no catalog name, only a key fingerprint, so
+		// this drops every catalog's: another catalog's cost is a recompute.
+		vgi::GetMemoArenaRegistry(GetDatabase()).FlushAll();
 	}
 	{
 		// A revalidation snapshot not yet taken predates whatever this clear is
@@ -518,56 +550,20 @@ void VgiCatalog::ClearCache(bool force) {
 		std::lock_guard<std::mutex> lk(contents_mutex_);
 		pending_contents_.reset();
 	}
-	auto harvested = schemas.HarvestEntries();
+	AbsorbDroppedEntries(schemas.HarvestEntries());
 	if (force) {
-		// vgi_clear_cache(): purge the graveyard too; `harvested` is destroyed
-		// on return. Bound prepared statements may now dangle.
-		std::lock_guard<std::mutex> lk(graveyard_mutex_);
-		deferred_dropped_entries_.clear();
-		graveyard_drops_since_last_log_ = 0;
-		return;
-	}
-	AbsorbDroppedEntries(std::move(harvested));
-}
-
-void VgiCatalog::TrimGraveyardLocked() {
-	if (deferred_dropped_entries_.size() <= kGraveyardLimit) {
-		return;
-	}
-	const size_t excess = deferred_dropped_entries_.size() - kGraveyardLimit;
-	deferred_dropped_entries_.erase(deferred_dropped_entries_.begin(),
-	                                deferred_dropped_entries_.begin() + static_cast<std::ptrdiff_t>(excess));
-	// Evicted entries may still back bound prepared statements, so report it;
-	// batched to one line per kGraveyardLimit drops to keep DDL storms quiet.
-	graveyard_drops_since_last_log_ += excess;
-	if (!graveyard_overflow_logged_ || graveyard_drops_since_last_log_ >= kGraveyardLimit) {
-		VGI_STDERR_DEBUG("[VGI] catalog graveyard over %zu entries: destroyed %zu oldest dropped entries\n",
-		                 kGraveyardLimit, graveyard_drops_since_last_log_);
-		graveyard_drops_since_last_log_ = 0;
-		graveyard_overflow_logged_ = true;
+		graveyard_->Purge();
 	}
 }
 
 void VgiCatalog::AbsorbDroppedEntry(unique_ptr<CatalogEntry> entry) {
-	if (!entry) {
-		return;
-	}
-	std::lock_guard<std::mutex> lk(graveyard_mutex_);
-	deferred_dropped_entries_.push_back(std::move(entry));
-	TrimGraveyardLocked();
+	std::vector<unique_ptr<CatalogEntry>> entries;
+	entries.push_back(std::move(entry));
+	graveyard_->Bury(std::move(entries));
 }
 
 void VgiCatalog::AbsorbDroppedEntries(std::vector<unique_ptr<CatalogEntry>> entries) {
-	if (entries.empty()) {
-		return;
-	}
-	std::lock_guard<std::mutex> lk(graveyard_mutex_);
-	for (auto &entry : entries) {
-		if (entry) {
-			deferred_dropped_entries_.push_back(std::move(entry));
-		}
-	}
-	TrimGraveyardLocked();
+	graveyard_->Bury(std::move(entries));
 }
 
 bool VgiCatalog::CheckAndInvalidateCache(ClientContext &context, const std::vector<uint8_t> &transaction_opaque_data) {

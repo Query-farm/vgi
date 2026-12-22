@@ -1,0 +1,37 @@
+# name: test/sql/integration/simple_writable/ctas_replace_self.test
+# description: CREATE OR REPLACE TABLE t AS SELECT ... FROM t keeps t's rows
+# group: [vgi_integration_simple_writable]
+
+require-env VGI_SIMPLE_WRITABLE_WORKER
+
+require vgi
+
+# For an http:// worker.
+require httpfs
+
+statement ok
+ATTACH 'simple_writable' AS w (TYPE vgi, LOCATION '${VGI_SIMPLE_WRITABLE_WORKER}');
+
+
+statement ok
+CREATE OR REPLACE TABLE w.main.ctas_self AS SELECT i AS id FROM range(10) r(i);
+
+# The table is replaced only once the query has read it.
+statement ok
+CREATE OR REPLACE TABLE w.main.ctas_self AS SELECT * FROM w.main.ctas_self;
+
+query II
+SELECT count(*), sum(id) FROM w.main.ctas_self;
+----
+10	45
+
+# A query that fails leaves the old table alone.
+statement error
+CREATE OR REPLACE TABLE w.main.ctas_self AS SELECT error('boom') AS id FROM w.main.ctas_self;
+----
+boom
+
+query II
+SELECT count(*), sum(id) FROM w.main.ctas_self;
+----
+10	45

@@ -1,0 +1,24 @@
+# name: test/sql/integration/table/one_sided_statistics.test
+# description: A min without a max is not min = max
+# group: [vgi_integration_table]
+
+require-env VGI_REGRESSION_WORKER
+
+require vgi
+
+# For an http:// worker.
+require httpfs
+
+statement ok
+ATTACH 'regress' AS r (TYPE vgi, LOCATION '${VGI_REGRESSION_WORKER}');
+
+
+query I
+SELECT count(*) FROM r.main.one_sided_stats() WHERE x > 5;
+----
+4
+
+query II
+SELECT min(x), max(x) FROM r.main.one_sided_stats();
+----
+0	9

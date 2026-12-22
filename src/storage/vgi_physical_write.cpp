@@ -381,9 +381,10 @@ VgiPhysicalInsert::VgiPhysicalInsert(PhysicalPlan &plan, LogicalOperator &op, Vg
 }
 
 VgiPhysicalInsert::VgiPhysicalInsert(PhysicalPlan &plan, LogicalOperator &op, SchemaCatalogEntry &schema_p,
-                                     unique_ptr<BoundCreateTableInfo> create_info_p)
+                                     unique_ptr<BoundCreateTableInfo> create_info_p, bool reads_replaced_table_p)
     : PhysicalOperator(plan, PhysicalOperatorType::CREATE_TABLE_AS, op.types, op.estimated_cardinality),
-      schema(&schema_p), create_info(std::move(create_info_p)), return_chunk(false) {
+      schema(&schema_p), create_info(std::move(create_info_p)), return_chunk(false),
+      reads_replaced_table(reads_replaced_table_p) {
 }
 
 InsertionOrderPreservingMap<string> VgiPhysicalInsert::ParamsToString() const {
@@ -456,6 +457,17 @@ static void RefuseUpdateDeleteIfMultiBranch(ClientContext &context, VgiTableEntr
 }
 
 unique_ptr<GlobalSinkState> VgiPhysicalInsert::GetGlobalSinkState(ClientContext &context) const {
+	if (reads_replaced_table) {
+		// Sinks are initialized before the query runs: creating the table here
+		// would drop the rows it is about to read.
+		auto gstate = make_uniq<VgiWriteGlobalState>(context, GetTypes(), false);
+		gstate->deferred_rows = make_uniq<ColumnDataCollection>(context, children[0].get().GetTypes());
+		return std::move(gstate);
+	}
+	return OpenWrite(context);
+}
+
+unique_ptr<VgiWriteGlobalState> VgiPhysicalInsert::OpenWrite(ClientContext &context) const {
 	optional_ptr<VgiTableEntry> table;
 	if (create_info) {
 		// CREATE TABLE AS: create the table now (inside the transaction)
@@ -466,7 +478,7 @@ unique_ptr<GlobalSinkState> VgiPhysicalInsert::GetGlobalSinkState(ClientContext 
 			// replied created=false): CTAS inserts nothing into it.
 			auto gstate = make_uniq<VgiWriteGlobalState>(context, GetTypes(), false);
 			gstate->changed_count = 0;
-			return unique_ptr<GlobalSinkState>(gstate.release());
+			return gstate;
 		}
 		table = &result->Cast<VgiTableEntry>();
 		// This statement created the table. If the CTAS then fails on a
@@ -526,7 +538,7 @@ unique_ptr<GlobalSinkState> VgiPhysicalInsert::GetGlobalSinkState(ClientContext 
 		gstate->ctas_table = table;
 	}
 
-	return unique_ptr<GlobalSinkState>(gstate.release());
+	return gstate;
 }
 
 unique_ptr<LocalSinkState> VgiPhysicalInsert::GetLocalSinkState(ExecutionContext &context) const {
@@ -547,14 +559,25 @@ unique_ptr<LocalSinkState> VgiPhysicalInsert::GetLocalSinkState(ExecutionContext
 
 SinkResultType VgiPhysicalInsert::Sink(ExecutionContext &context, DataChunk &chunk, OperatorSinkInput &input) const {
 	auto &gstate = input.global_state.Cast<VgiWriteGlobalState>();
+	if (gstate.deferred_rows) {
+		lock_guard<mutex> guard(gstate.write_lock);
+		gstate.deferred_rows->Append(chunk);
+		return SinkResultType::NEED_MORE_INPUT;
+	}
 	if (!gstate.connection) {
 		// CTAS with IF NOT EXISTS and table already exists — discard input
 		return SinkResultType::FINISHED;
 	}
+	WriteChunk(context.client, chunk, gstate, input.local_state.Cast<VgiWriteLocalSinkState>());
+	return SinkResultType::NEED_MORE_INPUT;
+}
+
+void VgiPhysicalInsert::WriteChunk(ClientContext &context, DataChunk &chunk, VgiWriteGlobalState &gstate,
+                                   optional_ptr<VgiWriteLocalSinkState> local_state) const {
 	// Defaults are already resolved by DuckDB's PhysicalProjection child
 	// (inserted by ResolveDefaultsProjection in PlanInsert). The chunk
 	// arriving here has the full table column set with defaults filled in.
-	auto batch = DataChunkToArrow(context.client, chunk, gstate.send_schema);
+	auto batch = DataChunkToArrow(context, chunk, gstate.send_schema);
 
 	{
 		lock_guard<mutex> guard(gstate.write_lock);
@@ -572,7 +595,7 @@ SinkResultType VgiPhysicalInsert::Sink(ExecutionContext &context, DataChunk &chu
 				    insert_table ? insert_table->name.GetIdentifierName()
 				                 : create_info->base->Cast<CreateTableInfo>().GetTableName().GetIdentifierName());
 
-				auto &lstate = input.local_state.Cast<VgiWriteLocalSinkState>();
+				auto &lstate = *local_state;
 
 				LoadResponseBatch(lstate.arrow_state, response);
 
@@ -588,17 +611,31 @@ SinkResultType VgiPhysicalInsert::Sink(ExecutionContext &context, DataChunk &chu
 			}
 		}
 	}
-
-	return SinkResultType::NEED_MORE_INPUT;
 }
 
 SinkFinalizeType VgiPhysicalInsert::Finalize(Pipeline &pipeline, Event &event, ClientContext &context,
                                              OperatorSinkFinalizeInput &input) const {
 	auto &gstate = input.global_state.Cast<VgiWriteGlobalState>();
+	if (gstate.deferred_rows) {
+		// The query has finished reading: replace the table and write its rows.
+		auto opened = OpenWrite(context);
+		gstate.connection = std::move(opened->connection);
+		gstate.bind_result = std::move(opened->bind_result);
+		gstate.send_schema = std::move(opened->send_schema);
+		gstate.has_finalize = opened->has_finalize;
+		gstate.ctas_table = opened->ctas_table;
+		for (auto &rows : gstate.deferred_rows->Chunks()) {
+			WriteChunk(context, rows, gstate, nullptr);
+		}
+		gstate.deferred_rows.reset();
+	}
 	if (gstate.connection) {
 		auto finalize_count = FinalizeWriteConnection(gstate);
 		D_ASSERT(!gstate.return_chunk || finalize_count == 0);
 		gstate.changed_count += finalize_count;
+	}
+	if (insert_table) {
+		insert_table->InvalidateStatistics();
 	}
 	if (gstate.ctas_table) {
 		// The CTAS completed: the created table stays even if a later
@@ -742,6 +779,7 @@ SinkFinalizeType VgiPhysicalDelete::Finalize(Pipeline &pipeline, Event &event, C
 	auto finalize_count = FinalizeWriteConnection(gstate);
 	D_ASSERT(!gstate.return_chunk || finalize_count == 0);
 	gstate.changed_count += finalize_count;
+	table.InvalidateStatistics();
 	return SinkFinalizeType::READY;
 }
 
@@ -925,6 +963,7 @@ SinkFinalizeType VgiPhysicalUpdate::Finalize(Pipeline &pipeline, Event &event, C
 	auto finalize_count = FinalizeWriteConnection(gstate);
 	D_ASSERT(!gstate.return_chunk || finalize_count == 0);
 	gstate.changed_count += finalize_count;
+	table.InvalidateStatistics();
 	return SinkFinalizeType::READY;
 }
 

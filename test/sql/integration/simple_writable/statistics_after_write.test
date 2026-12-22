@@ -1,0 +1,38 @@
+# name: test/sql/integration/simple_writable/statistics_after_write.test
+# description: Cached column statistics do not hide rows this client has just written
+# group: [vgi_integration_simple_writable]
+
+require-env VGI_WRITABLE_STATS_WORKER
+
+require vgi
+
+# For an http:// worker.
+require httpfs
+
+statement ok
+ATTACH 'simple_writable' AS w (TYPE vgi, LOCATION '${VGI_WRITABLE_STATS_WORKER}');
+
+statement ok
+INSERT INTO w.main.items VALUES (1, 'a', 10), (2, 'b', 20);
+
+# Caches max(qty) = 20 for an hour.
+query I
+SELECT count(*) FROM w.main.items WHERE qty > 5;
+----
+2
+
+statement ok
+INSERT INTO w.main.items VALUES (3, 'c', 500);
+
+query I
+SELECT id FROM w.main.items WHERE qty > 100;
+----
+3
+
+statement ok
+UPDATE w.main.items SET qty = 9000 WHERE id = 1;
+
+query I
+SELECT id FROM w.main.items WHERE qty > 1000;
+----
+1

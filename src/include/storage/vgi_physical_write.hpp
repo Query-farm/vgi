@@ -99,6 +99,10 @@ struct VgiWriteGlobalState : public GlobalSinkState {
 	//! DELETE: the row ids this write call already sent.
 	VgiRowIdSet deleted_rowids;
 
+	//! CTAS that reads the table it replaces: the query's rows, held back until
+	//! Finalize so the replace cannot drop them unread.
+	unique_ptr<ColumnDataCollection> deferred_rows;
+
 	//! CTAS: the table this statement created (catalog_table_create replied
 	//! created=true). Finalize clears its rollback-drop mark.
 	optional_ptr<VgiTableEntry> ctas_table;
@@ -135,8 +139,10 @@ public:
 	//! row). ON CONFLICT never reaches here: DuckDB plans it as a MERGE.
 	VgiPhysicalInsert(PhysicalPlan &plan, LogicalOperator &op, VgiTableEntry &table, bool return_chunk);
 	// CREATE TABLE AS: the table is created during execution, not planning.
+	// `reads_replaced_table`: CREATE OR REPLACE whose query may scan the table
+	// being replaced, so it is created only after the query has finished.
 	VgiPhysicalInsert(PhysicalPlan &plan, LogicalOperator &op, SchemaCatalogEntry &schema,
-	                  unique_ptr<BoundCreateTableInfo> create_info);
+	                  unique_ptr<BoundCreateTableInfo> create_info, bool reads_replaced_table);
 
 	bool IsSink() const override {
 		return true;
@@ -163,10 +169,17 @@ public:
 	                                 OperatorSourceInput &input) const override;
 
 private:
+	//! Create the table (CTAS) and open its write call.
+	unique_ptr<VgiWriteGlobalState> OpenWrite(ClientContext &context) const;
+	//! Send one chunk and account for the reply. `lstate` is only read for RETURNING.
+	void WriteChunk(ClientContext &context, DataChunk &chunk, VgiWriteGlobalState &gstate,
+	                optional_ptr<VgiWriteLocalSinkState> lstate) const;
+
 	optional_ptr<VgiTableEntry> insert_table;   // set for regular INSERT
 	optional_ptr<SchemaCatalogEntry> schema;     // set for CTAS
 	unique_ptr<BoundCreateTableInfo> create_info; // set for CTAS
 	bool return_chunk;
+	bool reads_replaced_table = false;
 };
 
 class VgiPhysicalDelete : public PhysicalOperator {
