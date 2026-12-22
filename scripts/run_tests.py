@@ -217,6 +217,14 @@ def _start_server(
     )
 
 
+def needed_extra_servers(test_path: Path, extra_servers: dict[str, str]) -> dict[str, str]:
+    """The --extra-server entries whose variable this file gates on."""
+    if not extra_servers:
+        return {}
+    gates = set(re.findall(r"^require-env\s+(\w+)", Path(test_path).read_text(), re.MULTILINE))
+    return {var: cmd for var, cmd in extra_servers.items() if var in gates}
+
+
 def _stop_server(proc: subprocess.Popen) -> None:
     try:
         os.killpg(proc.pid, signal.SIGKILL)
@@ -236,6 +244,7 @@ def run_one(
     log_dir: Path | None = None,
     isolate_launcher: bool = False,
     test_name: str | None = None,
+    extra_servers: dict[str, str] | None = None,
 ) -> dict:
     """Invoke ``unittest [extra_args] <test_path>`` and capture everything.
 
@@ -258,19 +267,28 @@ def run_one(
             "error": "the run was stopped before this file started",
             "skip_reasons": {},
         }
-    server = None
+    servers: list[subprocess.Popen] = []
     server_startup = 0.0
     server_log = None
     if server_cmd is not None:
         assert log_dir is not None
-        server_log = log_dir / (str(test_path).replace("/", "__") + ".server.log")
+        stem = str(test_path).replace("/", "__")
+        server_log = log_dir / (stem + ".server.log")
         s0 = time.monotonic()
         try:
             extra = server_env(test_path)
             server, port = _start_server(
                 server_cmd, server_log, startup_timeout=120, env={**env, **extra} if extra else None
             )
+            servers.append(server)
+            env = {**env, "VGI_TEST_WORKER": f"http://localhost:{port}"}
+            for var, cmd in needed_extra_servers(test_path, extra_servers or {}).items():
+                server, port = _start_server(cmd, log_dir / f"{stem}.{var}.log", startup_timeout=120)
+                servers.append(server)
+                env = {**env, var: f"http://localhost:{port}"}
         except RuntimeError as exc:
+            for server in servers:
+                _stop_server(server)
             return {
                 "path": test_path,
                 "exit": -1,
@@ -282,11 +300,10 @@ def run_one(
                 "skip_reasons": {},
             }
         server_startup = time.monotonic() - s0
-        env = {**env, "VGI_TEST_WORKER": f"http://localhost:{port}"}
     try:
         result = _run_unittest(test_path, unittest, env, extra_args, timeout, isolate_launcher, test_name)
     finally:
-        if server is not None:
+        for server in servers:
             _stop_server(server)
     result["server_startup"] = server_startup
     if result["exit"] != 0 and server_log is not None:
@@ -652,6 +669,14 @@ def main(argv: Iterable[str] | None = None) -> int:
         "it after. Without it every file shares whatever VGI_TEST_WORKER names.",
     )
     parser.add_argument(
+        "--extra-server",
+        action="append",
+        default=[],
+        metavar="VAR=CMD",
+        help="With --server-per-test: a second server for the files that say "
+        "`require-env VAR`, started like the first, with VAR set to its URL. Repeatable.",
+    )
+    parser.add_argument(
         "--allow-skip",
         action="append",
         default=[],
@@ -696,6 +721,13 @@ def main(argv: Iterable[str] | None = None) -> int:
     except (ValueError, subprocess.TimeoutExpired) as exc:
         print(RED(str(exc)), file=sys.stderr)
         return 1
+
+    extra_servers = {}
+    for item in args.extra_server:
+        var, sep, cmd = item.partition("=")
+        if not sep or not args.server_per_test:
+            parser.error("--extra-server takes VAR=CMD and needs --server-per-test")
+        extra_servers[var] = cmd
 
     env = os.environ.copy()
 
@@ -745,7 +777,7 @@ def main(argv: Iterable[str] | None = None) -> int:
         futures = {
             pool.submit(
                 run_grouped, t, unittest, env, extra_args, timeout, args.server_per_test, log_dir,
-                args.isolate_launcher, test_names[t]
+                args.isolate_launcher, test_names[t], extra_servers
             ): t
             for t in tests
         }

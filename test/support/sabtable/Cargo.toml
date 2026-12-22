@@ -28,7 +28,7 @@ path = "src/lib.rs"
 #
 # VGI 0.48 carries vgi.v3 / 3.0.0. Bumping this moves the vgi-rpc sabtable
 # resolves; sabffi's direct vgi-rpc requirement must move with it (see scripts/check_rust_fixture_locks.sh).
-vgi = { version = "0.51.0", default-features = false }
+vgi = { version = "0.53.2", default-features = false }
 # No direct `vgi-rpc` dependency: the trait signatures name vgi-rpc's
 # `Result`/`RpcError`/`OutputCollector`, and `vgi` re-exports that crate
 # (`vgi::vgi_rpc`, `vgi::{Result, RpcError}`) so a worker never names its

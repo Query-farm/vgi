@@ -167,6 +167,7 @@ the native CI does not run it.
 | `make test_http_demo_storage` | HTTP against a server that externalizes every response to its demo object store; the only lane fetching externalized results from inside `VgiTransaction::Start` (duckdb#22258 secret-lookup deadlock). |
 | `make test_http_vendor` / `_debug` | HTTP with everything externalized through a fake blob vendor: results > 4 KiB fetched, requests > 32 KiB uploaded, worker storage values > 4 KiB in the vendor. `test/sql/external_storage/` plus the integration suite; `make test_http_vendor_external` runs only the targeted files. See `docs/external_locations.md` |
 | `make test_launcher_external_storage` | Launcher suite against the fixture worker externalizing every result over the byte transport (`test/support/external_storage_worker.py`) |
+| `make test_oauth_binding` | OAuth against local stand-in servers: tokens go only to the server that issued them; sign-in pages and metadata must be https |
 | `make test_unix`, `make test_shm` | AF_UNIX transport; shared-memory side channel |
 | `make test_all` / `_debug` | spawn, shm, unix, http, plus the bearer / versioned-tables / attach-options / no-compression HTTP variants |
 | `make test_docker` | Container suite against the vgi-sklearn image; skips cleanly without a runtime. `VGI_DOCKER_IMAGE`, `CONTAINER_RUNTIME` override. See `docs/container-transport.md` |
@@ -228,13 +229,16 @@ cmake --build build/release --target vgi_unit_tests
 ```
 
 These cache paths affect only `vgi_unit_tests`. The default fixtures use the
-registry VGI 0.51 SDK (`vgi.v3` / `3.3.0`), vgi-rpc 0.32.4 and Arrow 59, pinned by
+registry VGI 0.53.2 SDK (`vgi.v3` / `3.4.0`), vgi-rpc 0.33.1 and Arrow 59, pinned by
 both lockfiles (Arrow 59 matches the Rust SDK, which tracks DataFusion's Arrow). The lock guard also checks the matching `vgi-protocol` package
 and Arrow versions. Before a SAB worker thread starts, its linked SDK identity
 must match the native generated protocol name/version. Candidate-library
 results prove candidate interoperability, not a published-dependency release.
 Unset both cache entries (`cmake -U SABFFI_LIB -U SABTABLE_LIB ...`) and rerun the
 full unit suite to qualify the registry defaults.
+
+On Windows the same switch builds `vgi_windows_transport_tests` instead (handle inheritance,
+cancelling a blocked pipe read or write); the POSIX binary is not built there.
 
 The `[flock]` parity cases pass as skipped unless `python3` can `import filelock`; put e.g.
 vgi-python's `.venv/bin` first on `PATH`.

@@ -1007,9 +1007,9 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "vgi-rpc"
-version = "0.32.4"
+version = "0.33.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c9059705eeb6d57da426fb986c0681714de58a79b9ef9dd251b0cdb3d9fec8e2"
+checksum = "96d2e6f4e1162de4fc194ce7f9da0a0ce08fa92c175180ef68bfb349fed66479"
 dependencies = [
  "arrow-array",
  "arrow-buffer",
@@ -1036,9 +1036,9 @@ dependencies = [
 
 [[package]]
 name = "vgi-rpc-macros"
-version = "0.32.4"
+version = "0.33.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "694523506af886e3c0dc76a54e76fcc994c6d218d79f809a01f42bf6e80c3a5e"
+checksum = "942ddab35e5ec26885161e0888b26886d67e9a31dcf69c970d1dd647b9846990"
 dependencies = [
  "proc-macro2",
  "quote",

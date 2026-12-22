@@ -13,6 +13,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "aes"
+version = "0.8.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b169f7a6d4742236a0a00c541b845991d0ac43e546831af1249753ab4c3aa3a0"
+dependencies = [
+ "cfg-if",
+ "cipher",
+ "cpufeatures",
+]
+
+[[package]]
+name = "aes-gcm"
+version = "0.10.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "831010a0f742e1209b3bcea8fab6a8e149051ba6099432c8cb2cc117dec3ead1"
+dependencies = [
+ "aead",
+ "aes",
+ "cipher",
+ "ctr",
+ "ghash",
+ "subtle",
+]
+
+[[package]]
 name = "ahash"
 version = "0.8.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -417,6 +442,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctr"
+version = "0.9.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0369ee1ad671834580515889b80f2ea915f23b8be8d0daa4bbaf2ac5c7590835"
+dependencies = [
+ "cipher",
+]
+
+[[package]]
 name = "ctrlc"
 version = "3.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -540,6 +574,16 @@ dependencies = [
  "libc",
  "r-efi",
  "wasip2",
+]
+
+[[package]]
+name = "ghash"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f0d8a4362ccb29cb0b265253fb0a2728f592895ee6854fd9bc13f2ffda266ff1"
+dependencies = [
+ "opaque-debug",
+ "polyval",
 ]
 
 [[package]]
@@ -908,6 +952,18 @@ version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8159bd90725d2df49889a078b54f4f79e87f1f8a8444194cdca81d38f5393abf"
 dependencies = [
+ "cpufeatures",
+ "opaque-debug",
+ "universal-hash",
+]
+
+[[package]]
+name = "polyval"
+version = "0.6.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9d1fe60d06143b2430aa532c94cfe9e29783047f06c0d7fd359a9a51b729fa25"
+dependencies = [
+ "cfg-if",
  "cpufeatures",
  "opaque-debug",
  "universal-hash",
@@ -1306,10 +1362,11 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "vgi"
-version = "0.51.0"
+version = "0.53.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6f70c6b42b3d60ff6f716ed358f638085c6c05ff2f110f775f2e9e7f72b7697d"
+checksum = "d6ef1004879b9ea7a282be46157e3ea24508cefb5a9855e020f38a694d99108c"
 dependencies = [
+ "aes-gcm",
  "arrow",
  "arrow-arith",
  "arrow-array",
@@ -1336,9 +1393,9 @@ dependencies = [
 
 [[package]]
 name = "vgi-protocol"
-version = "0.51.0"
+version = "0.53.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1454887db5c03229b05e4bd86fad7a21439df5428ead98b9d4d4f0af8117771f"
+checksum = "a5a532a0470f86fc2a4107b22acb422775138158575d08bc3de8b12103a355f3"
 dependencies = [
  "arrow-array",
  "arrow-ipc",
@@ -1348,9 +1405,9 @@ dependencies = [
 
 [[package]]
 name = "vgi-rpc"
-version = "0.32.4"
+version = "0.33.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c9059705eeb6d57da426fb986c0681714de58a79b9ef9dd251b0cdb3d9fec8e2"
+checksum = "96d2e6f4e1162de4fc194ce7f9da0a0ce08fa92c175180ef68bfb349fed66479"
 dependencies = [
  "arrow-array",
  "arrow-buffer",
@@ -1382,9 +1439,9 @@ dependencies = [
 
 [[package]]
 name = "vgi-rpc-macros"
-version = "0.32.4"
+version = "0.33.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "694523506af886e3c0dc76a54e76fcc994c6d218d79f809a01f42bf6e80c3a5e"
+checksum = "942ddab35e5ec26885161e0888b26886d67e9a31dcf69c970d1dd647b9846990"
 dependencies = [
  "proc-macro2",
  "quote",

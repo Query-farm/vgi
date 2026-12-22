@@ -408,6 +408,7 @@ src/vgi_secret_storage.cpp
 src/vgi_attach_credentials.cpp
 src/storage/vgi_catalog.cpp
 src/storage/vgi_catalog_set.cpp
+    src/storage/vgi_entry_graveyard.cpp
 src/storage/vgi_schema_set.cpp
 src/storage/vgi_schema_entry.cpp
 src/storage/vgi_table_set.cpp
@@ -516,6 +517,20 @@ if(WIN32 AND BUILD_VGI_OAUTH_STORE_TESTS)
     VERBATIM)
 endif()
 
+# The Win32 subprocess code, on the same switch as the POSIX unit tests below.
+if(WIN32 AND (BUILD_VGI_UNIT_TESTS OR DEFINED ENV{BUILD_VGI_UNIT_TESTS}))
+  add_executable(vgi_windows_transport_tests
+    test/cpp/test_main.cpp
+    test/cpp/test_windows_transport.cpp)
+  target_include_directories(vgi_windows_transport_tests PRIVATE
+    src/include
+    duckdb/src/include
+    duckdb/third_party/catch)
+  target_link_libraries(vgi_windows_transport_tests
+    ${EXTENSION_NAME}
+    duckdb_static)
+endif()
+
 # Optional C++ unit-test binary (launcher helpers, transport detection, OAuth,
 # telemetry, schema parity, protocol routing, and the native SAB transport e2e).
 # Built when ``BUILD_VGI_UNIT_TESTS`` is set at CONFIGURE time (a CMake option or
@@ -544,6 +559,7 @@ if((BUILD_VGI_UNIT_TESTS OR DEFINED ENV{BUILD_VGI_UNIT_TESTS}) AND NOT WIN32)
     test/cpp/test_container_runtime.cpp
     test/cpp/test_missing_program.cpp
     test/cpp/test_oauth.cpp
+    test/cpp/test_fd_stream.cpp
     test/cpp/test_telemetry.cpp
     test/cpp/test_attach_credentials.cpp
     test/cpp/test_request_schema_parity.cpp
@@ -752,7 +768,8 @@ if(BUILD_VGI_CATALOG_TESTS AND NOT WIN32)
     test/cpp/test_index_contract.cpp
     test/cpp/test_query_interrupt.cpp
     test/cpp/test_query_rpc.cpp
-    test/cpp/test_transaction_cleanup.cpp)
+    test/cpp/test_transaction_cleanup.cpp
+    test/cpp/test_catalog_lifetime.cpp)
   target_include_directories(vgi_catalog_tests PRIVATE
     src/include
     duckdb/src/include

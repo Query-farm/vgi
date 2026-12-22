@@ -62,7 +62,17 @@ export VGI_DATABASE_PACKAGE_WORKER="$PACKAGE_WORKER"
 # files, so they queue on it; a server per file runs them side by side, as the
 # subprocess lane does, and no fixture's process-global state leaks between files.
 if [[ "${VGI_HTTP_SERVER_PER_TEST:-1}" != "0" ]]; then
-    exec python3 scripts/run_tests.py --build "$BUILD_DIR" --server-per-test "$SERVER_CMD" "$FILTER" "$@"
+    # Workers with catalogs of their own, served to the files that ask for them.
+    # Not VGI_FAULT_WORKER: it breaks its own process and stdout, which only a
+    # worker on a pipe can do.
+    SERVE="uv run --project $(printf %q "$VGI_PYTHON_DIR") vgi-serve --http --port 0"
+    EXTRA_SERVERS=(
+        --extra-server "VGI_REGRESSION_WORKER=$SERVE test/support/regression_worker.py:RegressionWorker"
+        --extra-server "VGI_WRITABLE_STATS_WORKER=$SERVE test/support/writable_stats_worker.py:StatsWorker"
+        --extra-server "VGI_SIMPLE_WRITABLE_WORKER=$SERVE vgi._test_fixtures.simple_writable:SimpleWritableWorker"
+    )
+    exec python3 scripts/run_tests.py --build "$BUILD_DIR" --server-per-test "$SERVER_CMD" \
+        "${EXTRA_SERVERS[@]}" "$FILTER" "$@"
 fi
 
 # Per-run log: a fixed path is shared by concurrent lanes, which then read each

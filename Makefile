@@ -168,6 +168,11 @@ VGI_MALFORMED_BATCH_WORKER ?= uv run --project $(VGI_PYTHON_DIR) python $(CURDIR
 VGI_VISIBILITY_WORKER ?= uv run --project $(VGI_PYTHON_DIR) python $(CURDIR)/test/support/visibility_worker.py
 # Protocol 3.3 write-path fixture (MERGE without rowid, branches/create replies).
 VGI_WRITE_CONTRACT_WORKER ?= uv run --project $(VGI_PYTHON_DIR) python $(CURDIR)/test/support/write_contract_worker.py
+# Regression shapes no SDK fixture has; the fault worker corrupts its stream or
+# exits mid-call, so every lane runs it as a bare command, never launch:.
+VGI_REGRESSION_WORKER ?= uv run --project $(VGI_PYTHON_DIR) python $(CURDIR)/test/support/regression_worker.py
+VGI_FAULT_WORKER ?= $(VGI_REGRESSION_WORKER) --faults
+VGI_WRITABLE_STATS_WORKER ?= $(subst regression_worker.py,writable_stats_worker.py,$(VGI_REGRESSION_WORKER))
 # The fixture worker with every result externalized (test_launcher_external_storage).
 VGI_EXTERNAL_STORAGE_WORKER ?= uv run --project $(VGI_PYTHON_DIR) python $(CURDIR)/test/support/external_storage_worker.py
 # Hostile and well-formed vgi_rpc.location pointers for the client's fetch
@@ -188,7 +193,7 @@ VGI_AGG_LIFETIME_WORKER ?= uv run --project $(VGI_PYTHON_DIR) python $(CURDIR)/t
 # Writable tests are excluded from the default targets because they require
 # a vgi-python worker with writable-catalog support enabled; run them
 # explicitly via `make test_writable` when that worker is available.
-.PHONY: test_spawn test_spawn_debug test_unix test_unix_debug test_http test_http_debug \
+.PHONY: test_oauth_binding test_spawn test_spawn_debug test_unix test_unix_debug test_http test_http_debug \
 	test_http_demo_storage test_http_demo_storage_debug test_launcher_external_storage \
 	test_http_vendor test_http_vendor_debug test_http_vendor_external \
 	test_shm test_shm_debug \
@@ -237,6 +242,9 @@ test_shm:
 	VGI_MALFORMED_BATCH_WORKER="$(VGI_MALFORMED_BATCH_WORKER)" \
 	VGI_VISIBILITY_WORKER="$(VGI_VISIBILITY_WORKER)" \
 	VGI_WRITE_CONTRACT_WORKER="$(VGI_WRITE_CONTRACT_WORKER)" \
+	VGI_REGRESSION_WORKER="$(VGI_REGRESSION_WORKER)" \
+	VGI_WRITABLE_STATS_WORKER="$(VGI_WRITABLE_STATS_WORKER)" \
+	VGI_FAULT_WORKER="$(VGI_FAULT_WORKER)" \
 	VGI_NO_REFLECTION_WORKER="$(VGI_NO_REFLECTION_WORKER)" \
 	VGI_AGG_LIFETIME_WORKER="$(VGI_AGG_LIFETIME_WORKER)" \
 	VGI_SCHEMA_RECONCILE_DB="$$(mktemp -d)/vgi_schema_reconcile.sqlite" \
@@ -258,6 +266,9 @@ test_shm_debug:
 	VGI_MALFORMED_BATCH_WORKER="$(VGI_MALFORMED_BATCH_WORKER)" \
 	VGI_VISIBILITY_WORKER="$(VGI_VISIBILITY_WORKER)" \
 	VGI_WRITE_CONTRACT_WORKER="$(VGI_WRITE_CONTRACT_WORKER)" \
+	VGI_REGRESSION_WORKER="$(VGI_REGRESSION_WORKER)" \
+	VGI_WRITABLE_STATS_WORKER="$(VGI_WRITABLE_STATS_WORKER)" \
+	VGI_FAULT_WORKER="$(VGI_FAULT_WORKER)" \
 	VGI_NO_REFLECTION_WORKER="$(VGI_NO_REFLECTION_WORKER)" \
 	VGI_AGG_LIFETIME_WORKER="$(VGI_AGG_LIFETIME_WORKER)" \
 	VGI_SCHEMA_RECONCILE_DB="$$(mktemp -d)/vgi_schema_reconcile.sqlite" \
@@ -289,6 +300,9 @@ test_spawn:
 	VGI_MALFORMED_BATCH_WORKER="$(VGI_MALFORMED_BATCH_WORKER)" \
 	VGI_VISIBILITY_WORKER="$(VGI_VISIBILITY_WORKER)" \
 	VGI_WRITE_CONTRACT_WORKER="$(VGI_WRITE_CONTRACT_WORKER)" \
+	VGI_REGRESSION_WORKER="$(VGI_REGRESSION_WORKER)" \
+	VGI_WRITABLE_STATS_WORKER="$(VGI_WRITABLE_STATS_WORKER)" \
+	VGI_FAULT_WORKER="$(VGI_FAULT_WORKER)" \
 	VGI_NO_REFLECTION_WORKER="$(VGI_NO_REFLECTION_WORKER)" \
 	VGI_AGG_LIFETIME_WORKER="$(VGI_AGG_LIFETIME_WORKER)" \
 	VGI_SCHEMA_RECONCILE_DB="$$(mktemp -d)/vgi_schema_reconcile.sqlite" \
@@ -309,6 +323,9 @@ test_spawn_debug:
 	VGI_MALFORMED_BATCH_WORKER="$(VGI_MALFORMED_BATCH_WORKER)" \
 	VGI_VISIBILITY_WORKER="$(VGI_VISIBILITY_WORKER)" \
 	VGI_WRITE_CONTRACT_WORKER="$(VGI_WRITE_CONTRACT_WORKER)" \
+	VGI_REGRESSION_WORKER="$(VGI_REGRESSION_WORKER)" \
+	VGI_WRITABLE_STATS_WORKER="$(VGI_WRITABLE_STATS_WORKER)" \
+	VGI_FAULT_WORKER="$(VGI_FAULT_WORKER)" \
 	VGI_NO_REFLECTION_WORKER="$(VGI_NO_REFLECTION_WORKER)" \
 	VGI_AGG_LIFETIME_WORKER="$(VGI_AGG_LIFETIME_WORKER)" \
 	VGI_SCHEMA_RECONCILE_DB="$$(mktemp -d)/vgi_schema_reconcile.sqlite" \
@@ -368,6 +385,9 @@ test_launcher:
 	VGI_MALFORMED_BATCH_WORKER="launch:$(VGI_MALFORMED_BATCH_WORKER)" \
 	VGI_VISIBILITY_WORKER="launch:$(VGI_VISIBILITY_WORKER)" \
 	VGI_WRITE_CONTRACT_WORKER="launch:$(VGI_WRITE_CONTRACT_WORKER)" \
+	VGI_REGRESSION_WORKER="launch:$(VGI_REGRESSION_WORKER)" \
+	VGI_WRITABLE_STATS_WORKER="launch:$(VGI_WRITABLE_STATS_WORKER)" \
+	VGI_FAULT_WORKER="$(VGI_FAULT_WORKER)" \
 	VGI_NO_REFLECTION_WORKER="launch:$(VGI_NO_REFLECTION_WORKER)" \
 	VGI_AGG_LIFETIME_WORKER="launch:$(VGI_AGG_LIFETIME_WORKER)" \
 	VGI_EXTERNAL_PROBE_WORKER="launch:$(VGI_EXTERNAL_PROBE_WORKER)" \
@@ -392,6 +412,9 @@ test_launcher_debug:
 	VGI_MALFORMED_BATCH_WORKER="launch:$(VGI_MALFORMED_BATCH_WORKER)" \
 	VGI_VISIBILITY_WORKER="launch:$(VGI_VISIBILITY_WORKER)" \
 	VGI_WRITE_CONTRACT_WORKER="launch:$(VGI_WRITE_CONTRACT_WORKER)" \
+	VGI_REGRESSION_WORKER="launch:$(VGI_REGRESSION_WORKER)" \
+	VGI_WRITABLE_STATS_WORKER="launch:$(VGI_WRITABLE_STATS_WORKER)" \
+	VGI_FAULT_WORKER="$(VGI_FAULT_WORKER)" \
 	VGI_NO_REFLECTION_WORKER="launch:$(VGI_NO_REFLECTION_WORKER)" \
 	VGI_AGG_LIFETIME_WORKER="launch:$(VGI_AGG_LIFETIME_WORKER)" \
 	VGI_EXTERNAL_PROBE_WORKER="launch:$(VGI_EXTERNAL_PROBE_WORKER)" \
@@ -435,6 +458,9 @@ test_launcher_cloudflare_do:
 	VGI_MALFORMED_BATCH_WORKER="launch:$(VGI_MALFORMED_BATCH_WORKER)" \
 	VGI_VISIBILITY_WORKER="launch:$(VGI_VISIBILITY_WORKER)" \
 	VGI_WRITE_CONTRACT_WORKER="launch:$(VGI_WRITE_CONTRACT_WORKER)" \
+	VGI_REGRESSION_WORKER="launch:$(VGI_REGRESSION_WORKER)" \
+	VGI_WRITABLE_STATS_WORKER="launch:$(VGI_WRITABLE_STATS_WORKER)" \
+	VGI_FAULT_WORKER="$(VGI_FAULT_WORKER)" \
 	VGI_NO_REFLECTION_WORKER="launch:$(VGI_NO_REFLECTION_WORKER)" \
 	VGI_AGG_LIFETIME_WORKER="launch:$(VGI_AGG_LIFETIME_WORKER)" \
 	VGI_EXTERNAL_PROBE_WORKER="launch:$(VGI_EXTERNAL_PROBE_WORKER)" \
@@ -466,6 +492,9 @@ test_launcher_cloudflare_do_debug:
 	VGI_MALFORMED_BATCH_WORKER="launch:$(VGI_MALFORMED_BATCH_WORKER)" \
 	VGI_VISIBILITY_WORKER="launch:$(VGI_VISIBILITY_WORKER)" \
 	VGI_WRITE_CONTRACT_WORKER="launch:$(VGI_WRITE_CONTRACT_WORKER)" \
+	VGI_REGRESSION_WORKER="launch:$(VGI_REGRESSION_WORKER)" \
+	VGI_WRITABLE_STATS_WORKER="launch:$(VGI_WRITABLE_STATS_WORKER)" \
+	VGI_FAULT_WORKER="$(VGI_FAULT_WORKER)" \
 	VGI_NO_REFLECTION_WORKER="launch:$(VGI_NO_REFLECTION_WORKER)" \
 	VGI_AGG_LIFETIME_WORKER="launch:$(VGI_AGG_LIFETIME_WORKER)" \
 	VGI_EXTERNAL_PROBE_WORKER="launch:$(VGI_EXTERNAL_PROBE_WORKER)" \
@@ -745,6 +774,15 @@ VGI_CSHARP_DIR ?= $(HOME)/Development/vgi-csharp
 test_column_paths:
 	VGI_PYTHON_DIR="$(VGI_PYTHON_DIR)" python3 test/run_column_paths.py
 
+# OAuth tokens stay with the server they were issued for, and sign-in pages are https.
+test_oauth_binding:
+	@log="$$(mktemp)"; uv run --project $(VGI_PYTHON_DIR) vgi-fixture-http --port 0 >"$$log" 2>&1 & server=$$!; \
+	trap 'pkill -P $$server; kill $$server 2>/dev/null; rm -f "$$log"' EXIT; \
+	for i in $$(seq 60); do port=$$(sed -n 's/.*PORT:\([0-9]*\).*/\1/p' "$$log" | head -1); \
+		[ -n "$$port" ] && break; sleep 0.5; done; \
+	[ -n "$$port" ] || { cat "$$log"; exit 1; }; \
+	python3 test/oauth_binding/run.py --cli build/release/haybarn --backend "http://127.0.0.1:$$port"
+
 test_dependencies:
 	VGI_PYTHON_DIR="$(VGI_PYTHON_DIR)" python3 test/run_dependencies.py
 
@@ -820,6 +858,9 @@ test_python:
 	VGI_MALFORMED_BATCH_WORKER="launch:$(VGI_MALFORMED_BATCH_WORKER)" \
 	VGI_VISIBILITY_WORKER="launch:$(VGI_VISIBILITY_WORKER)" \
 	VGI_WRITE_CONTRACT_WORKER="launch:$(VGI_WRITE_CONTRACT_WORKER)" \
+	VGI_REGRESSION_WORKER="launch:$(VGI_REGRESSION_WORKER)" \
+	VGI_WRITABLE_STATS_WORKER="launch:$(VGI_WRITABLE_STATS_WORKER)" \
+	VGI_FAULT_WORKER="$(VGI_FAULT_WORKER)" \
 	VGI_NO_REFLECTION_WORKER="launch:$(VGI_NO_REFLECTION_WORKER)" \
 	VGI_AGG_LIFETIME_WORKER="launch:$(VGI_AGG_LIFETIME_WORKER)" \
 	VGI_EXTERNAL_PROBE_WORKER="launch:$(VGI_EXTERNAL_PROBE_WORKER)" \
@@ -914,6 +955,11 @@ VGI_EXPECTED_SKIPS := \
 	--allow-skip 'require-env VGI_ROWID_CONSTRAINT_WORKER' \
 	--allow-skip 'require-env VGI_VISIBILITY_WORKER' \
 	--allow-skip 'require-env VGI_WRITE_CONTRACT_WORKER' \
+	--allow-skip 'require-env VGI_REGRESSION_WORKER' \
+	--allow-skip 'require-env VGI_WORKER_ARGUMENTS_REF' \
+	--allow-skip 'require-env VGI_WORKER_INIT_STATE_REF' \
+	--allow-skip 'require-env VGI_FAULT_WORKER' \
+	--allow-skip 'require-env VGI_WRITABLE_STATS_WORKER' \
 	--allow-skip 'require-env VGI_MALFORMED_BATCH_WORKER' \
 	--allow-skip 'require-env VGI_NO_REFLECTION_WORKER' \
 	--allow-skip 'require-env VGI_AGG_LIFETIME_WORKER' \

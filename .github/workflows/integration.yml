@@ -296,6 +296,9 @@ jobs:
             --allow-skip 'require-env VGI_ROWID_CONSTRAINT_WORKER' \
             --allow-skip 'require-env VGI_VISIBILITY_WORKER' \
             --allow-skip 'require-env VGI_WRITE_CONTRACT_WORKER' \
+            --allow-skip 'require-env VGI_REGRESSION_WORKER' \
+            --allow-skip 'require-env VGI_FAULT_WORKER' \
+            --allow-skip 'require-env VGI_WRITABLE_STATS_WORKER' \
             --allow-skip 'require-env-not VGI_ENGINE_CORRELATED_NAMED_ARGS' \
             --allow-skip 'require-env-not VGI_ENGINE_DELETE_RETURNING_VIRTUAL_COLUMNS' \
             "test/sql/integration/*" \
