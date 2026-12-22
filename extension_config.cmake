@@ -54,6 +54,16 @@ if(NOT MINGW)
         GIT_TAG ${HTTPFS_GIT_TAG}
     )
     duckdb_extension_statically_link(httpfs)
+
+    # This test reads one object from Overture Maps' public bucket, which keeps only
+    # recent releases: that object is gone (404), and the test opts out of HTTP-error
+    # skipping, so it can only fail. Drop it once httpfs no longer names the 2025-03
+    # release. A DUCKDB_HTTPFS_DIRECTORY checkout is never fetched, so never touched.
+    include(FetchContent)
+    FetchContent_GetProperties(httpfs_extension_fc SOURCE_DIR VGI_HTTPFS_FETCHED_DIR)
+    if(VGI_HTTPFS_FETCHED_DIR)
+        file(REMOVE "${VGI_HTTPFS_FETCHED_DIR}/test/sql/s3/connection_caching_s3.test")
+    endif()
 endif()
 
 # Any extra extensions that should be built
