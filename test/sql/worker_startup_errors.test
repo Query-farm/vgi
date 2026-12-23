@@ -28,11 +28,12 @@ ATTACH 'x' AS w2 (TYPE vgi, LOCATION 'PATH=/nonexistent; uv run --project /x vgi
 ----
 docs.astral.sh/uv
 
-# A path that does not exist keeps the plain message: the shell already said so.
+# A path that does not exist: bash says "No such file or directory", which keeps the
+# plain message; dash says "not found", as for any program.
 statement error
 ATTACH 'x' AS w3 (TYPE vgi, LOCATION '/nonexistent/vgi-worker');
 ----
-VGI worker not found or not executable
+<REGEX>:[\s\S]*(VGI worker not found or not executable|'/nonexistent/vgi-worker' was not found)[\s\S]*
 
 # --- launch: (direct exec, no shell) ------------------------------------------
 

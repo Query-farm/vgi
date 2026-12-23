@@ -248,7 +248,7 @@ test_shm:
 	VGI_NO_REFLECTION_WORKER="$(VGI_NO_REFLECTION_WORKER)" \
 	VGI_AGG_LIFETIME_WORKER="$(VGI_AGG_LIFETIME_WORKER)" \
 	VGI_SCHEMA_RECONCILE_DB="$$(mktemp -d)/vgi_schema_reconcile.sqlite" \
-	python3 scripts/run_tests.py --build release "test/*" "~test/sql/integration/writable/*" "~test/sql/integration/table/filter_echo_multi_worker.test"
+	python3 scripts/run_tests.py --build release "test/*" "~test/sql/integration/writable/*" "~test/sql/integration/table/filter_echo_multi_worker.test" "~test/sql/vgi_worker_pool.test"
 
 test_shm_debug:
 	VGI_TRANSACTOR_DB_DIR="$$(mktemp -d)" \
@@ -272,7 +272,7 @@ test_shm_debug:
 	VGI_NO_REFLECTION_WORKER="$(VGI_NO_REFLECTION_WORKER)" \
 	VGI_AGG_LIFETIME_WORKER="$(VGI_AGG_LIFETIME_WORKER)" \
 	VGI_SCHEMA_RECONCILE_DB="$$(mktemp -d)/vgi_schema_reconcile.sqlite" \
-	python3 scripts/run_tests.py --build debug "test/*" "~test/sql/integration/writable/*" "~test/sql/integration/table/filter_echo_multi_worker.test"
+	python3 scripts/run_tests.py --build debug "test/*" "~test/sql/integration/writable/*" "~test/sql/integration/table/filter_echo_multi_worker.test" "~test/sql/vgi_worker_pool.test"
 
 # Cold-spawn transport tests: every worker connection starts a *fresh* Python
 # process (`uv run … vgi-fixture-worker`), so most of the wall clock is interpreter
